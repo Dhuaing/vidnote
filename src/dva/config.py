@@ -1,0 +1,110 @@
+"""配置加载（实现文档 B.1）。
+
+- 默认值硬编码在 DEFAULTS（技术方案 7 章）；
+- 可选覆盖文件 `data/config.toml`（[llm]/[limits]/[freq]/[asr]/[ocr]/[browser] 小节）；
+- API key 只从环境变量 DVA_LLM_KEY 读，不入文件；require_llm_key() 由 nlp/summarize 侧显式调用。
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+
+
+@dataclass(frozen=True)
+class Paths:
+    root: Path
+    data: Path
+    db: Path
+    media: Path
+    reports: Path
+    profile: Path
+    cache: Path
+
+
+@dataclass(frozen=True)
+class Config:
+    # llm
+    llm_base_url: str
+    llm_model: str
+    llm_model_report: str
+    llm_batch: int
+    # limits / freq
+    max_videos_per_run: int
+    max_collect_seconds: int
+    scroll_delay: tuple[float, float]
+    detail_delay: tuple[float, float]
+    stream_concurrency: int
+    # asr / ocr
+    asr_model: str
+    asr_compute: str
+    ocr_fps: float
+    dedupe_threshold: float
+    # browser
+    stealth_backend: str
+    ffmpeg_path: str  # 显式指定（空 = 让 doctor 依次探测 PATH / tools/bin）
+    # paths
+    paths: Paths
+
+
+DEFAULTS: dict[str, dict] = {
+    "llm": {"base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat",
+            "model_report": "deepseek-chat", "batch": 30},
+    "limits": {"max_videos_per_run": 100, "max_collect_seconds": 300},
+    "freq": {"scroll_delay": [3.0, 8.0], "detail_delay": [1.0, 3.0], "stream_concurrency": 2},
+    "asr": {"model": "medium", "compute_type": "int8"},
+    "ocr": {"fps": 0.5, "dedupe_threshold": 0.8},
+    "browser": {"stealth_backend": "stealth", "ffmpeg_path": ""},
+}
+
+
+def _paths(root: Path) -> Paths:
+    data = root / "data"
+    return Paths(
+        root=root,
+        data=data,
+        db=data / "dva.db",
+        media=data / "media",
+        reports=data / "reports",
+        profile=data / "browser_profile",
+        cache=data / "cache",
+    )
+
+
+def load_config(root: Path | None = None) -> Config:
+    root = (root or Path.cwd()).resolve()
+    merged = {k: dict(v) for k, v in DEFAULTS.items()}
+    cfg_file = root / "data" / "config.toml"
+    if cfg_file.exists():
+        with cfg_file.open("rb") as fh:
+            user = tomllib.load(fh)
+        for section, values in user.items():
+            if isinstance(values, dict) and section in merged:
+                merged[section].update(values)
+    return Config(
+        llm_base_url=merged["llm"]["base_url"],
+        llm_model=merged["llm"]["model"],
+        llm_model_report=merged["llm"]["model_report"],
+        llm_batch=int(merged["llm"]["batch"]),
+        max_videos_per_run=int(merged["limits"]["max_videos_per_run"]),
+        max_collect_seconds=int(merged["limits"]["max_collect_seconds"]),
+        scroll_delay=tuple(merged["freq"]["scroll_delay"]),
+        detail_delay=tuple(merged["freq"]["detail_delay"]),
+        stream_concurrency=int(merged["freq"]["stream_concurrency"]),
+        asr_model=merged["asr"]["model"],
+        asr_compute=merged["asr"]["compute_type"],
+        ocr_fps=float(merged["ocr"]["fps"]),
+        dedupe_threshold=float(merged["ocr"]["dedupe_threshold"]),
+        stealth_backend=merged["browser"]["stealth_backend"],
+        ffmpeg_path=str(merged["browser"]["ffmpeg_path"]),
+        paths=_paths(root),
+    )
+
+
+def require_llm_key() -> str:
+    key = os.environ.get("DVA_LLM_KEY", "")
+    if not key:
+        raise RuntimeError("环境变量 DVA_LLM_KEY 未设置（LLM 功能需要；其他工序不受影响）")
+    return key

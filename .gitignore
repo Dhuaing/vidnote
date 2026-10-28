@@ -1,0 +1,10 @@
+# 运行产物与本地资产（登录态/数据库/媒体/报告）绝不入库
+data/
+tools/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/
+build/
+*.egg-info/
