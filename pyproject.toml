@@ -5,6 +5,7 @@ description = "抖音博主视频内容提取与总结工具"
 requires-python = ">=3.11"
 dependencies = [
   "playwright>=1.40",
+  "playwright-stealth>=2.0",
   "pydantic>=2",
   "typer>=0.12",
   "rich>=13",

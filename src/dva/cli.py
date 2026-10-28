@@ -91,6 +91,28 @@ def doctor() -> None:
         raise typer.Exit(code=1)
 
 
+@app.command()
+def login() -> None:
+    """打开抖音等待手机扫码登录（登录态持久化到 data/browser_profile）。"""
+    from dva.browser.session import ensure_login
+    from dva.config import load_config
+
+    if not ensure_login(load_config()):
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def stealth_check(times: int = typer.Option(10, "--times", help="冷启动轮数；G1 验收=10")) -> None:
+    """反指纹冷启动 N 连测：6 项痕迹自检 + 风控信号探测。"""
+    from dva.browser.stealth import run_cold_start_probe
+
+    results = run_cold_start_probe(times=times)
+    passed = sum(1 for r in results if r["pass"])
+    console.print(f"[bold]冷启动连测：{passed}/{len(results)} 轮通过[/bold]")
+    if passed != len(results):
+        raise typer.Exit(code=1)
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")
