@@ -1,0 +1,110 @@
+# 抖音博主视频分析工具（dva）
+
+输入博主主页链接，自动采集其全部公开视频，提取内容（字幕/语音转写/画面 OCR），
+用大模型逐条总结，最终产出一份账号级 Markdown 分析报告。
+
+> 仅限个人学习研究使用，请勿二次分发采集内容；请遵守目标平台服务条款，
+> 频控参数保持默认（人手速级），不要压低。
+
+## 架构
+
+```
+dva run "博主主页/sec_uid"
+  ├─ discover    Playwright 拦截博主主页自身 API 请求 → 视频列表落库
+  ├─ extract     三段状态机（task_state 幂等推进，中断无损续跑）
+  │    captions  detail → cla_info 字幕接口（命中即零网络结束）
+  │    asr       无字幕 → ffmpeg 读流(仅音频) → faster-whisper 转写
+  │    ocr       fps 抽帧 → RapidOCR → pHash 去重合并；图集帖(aweme_type=68)直接下载原图 OCR
+  ├─ summarize   逐条 LLM 结构化摘要（DeepSeek 等 OpenAI 兼容接口）
+  └─ report      map-reduce 账号级报告（数字全部本地 SQL 生成注入，模型禁止估算）
+```
+
+CLI 是薄壳，核心逻辑在 `src/dva/` 各模块，可直接 import 作库用。
+
+## 安装
+
+```powershell
+# Python 3.12+（开发用 3.14）
+python -m venv .venv
+.venv\Scripts\pip install -e ".[dev]"
+.venv\Scripts\playwright install chrome   # 或复用本机 Chrome
+```
+
+依赖检查（ffmpeg / Chrome / LLM key 一并体检）：
+
+```powershell
+.venv\Scripts\dva.exe doctor
+```
+
+## 使用
+
+```powershell
+# ① 首次登录（扫码，会话持久化在 data/browser_profile）
+dva login
+
+# ② 采集博主全部视频列表（输入主页链接或 sec_uid 均可）
+dva discover "https://www.douyin.com/user/MS4wLjAB..."
+
+# ③ 提取内容：字幕 + ASR + OCR（--steps 可只跑部分；已 done 的自动跳过）
+dva extract "sec_uid" --steps "captions,asr,ocr"
+
+# ④ LLM 摘要 + 报告（需要 DVA_LLM_KEY）
+$env:DVA_LLM_KEY='sk-...'
+dva summarize "sec_uid"          # 已 structured 的幂等跳过
+dva report "sec_uid"             # → data reports/<sec_uid>/latest.md
+
+# 或者一条龙（无 key 时自动止步于 extract）
+dva run "sec_uid"
+```
+
+辅助命令：`dva status "sec_uid"`（各工序进度）；`dva retry "sec_uid" --step asr`
+（重置 error 待重跑）；`dva clean media|cache|all --yes`（清产物不动数据库）。
+
+## 配置
+
+可选文件 `data/config.toml`（缺省用内置默认值）：
+
+```toml
+[llm]
+base_url = "https://api.deepseek.com/v1"   # 任意 OpenAI 兼容接口
+model = "deepseek-chat"                     # 逐条摘要
+model_report = "deepseek-chat"              # 报告 map-reduce
+
+[asr]
+model = "small"     # faster-whisper 档位；medium 更准但约慢一倍
+compute_type = "int8"
+
+[ocr]
+fps = 0.5           # 抽帧率（帧距 2s）
+dedupe_threshold = 0.8
+
+[freq]
+scroll_delay = [3.0, 8.0]   # 主页滚动间隔（秒，随机区间）
+detail_delay = [1.0, 3.0]   # detail 请求间隔
+```
+
+API key 只走环境变量 `DVA_LLM_KEY`，不落文件、不进 git。
+
+## 数据与产物
+
+| 路径 | 内容 |
+|---|---|
+| `data/dva.db` | SQLite（WAL）：博主/视频/转写/OCR/摘要/报告，全部 upsert 幂等 |
+| `data/media/` | 提取中间产物（wav/帧/图集原图），`dva clean media` 可清 |
+| `data/cache/` | detail TTL 缓存、LLM 能力探测缓存 |
+| `data/reports/<sec_uid>/latest.md` | 账号分析报告 |
+
+## 并发与锁
+
+- 浏览器 profile 独占：同一时间只能有一个 dva 进程开浏览器，
+  `run_extract` 用 `.dva.lock` 单实例锁兜底（陈旧锁 ≥12h 自动接管）；
+- SQLite WAL：读（status/report 查询）与后台写（extract）可并行；
+- extract 天然增量：二次运行只处理新视频或此前 error/empty 的条目。
+
+## 开发
+
+```powershell
+& ".venv\Scripts\python.exe" -m pytest -q      # 全量测试（不触网不需要 key）
+```
+
+任务板与实测记录见 `docs/工作流与任务编排.md`；设计文档见 `docs/`。
