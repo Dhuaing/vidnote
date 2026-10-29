@@ -50,6 +50,27 @@ def _read_with_selfheal(aweme_id: str, cfg, repo, ctx, row: dict,
         return read_stream(**kwargs)
 
 
+def _gallery_ocr(aweme_id: str, cfg, repo, ctx) -> str:
+    """图集 OCR 通道（T5.3）：get_detail → download_gallery → run_gallery_ocr → set_ocr。"""
+    from dva.extract.gallery import download_gallery, run_gallery_ocr
+
+    try:
+        detail = get_detail(ctx, aweme_id, cfg, repo)
+    except SelfHealExhausted as exc:
+        repo.update_task(aweme_id, Step.OCR, "error", str(exc)[:300])
+        return "error"
+    paths = download_gallery(ctx, detail, cfg.paths.media, aweme_id)
+    if not paths:
+        repo.update_task(aweme_id, Step.OCR, "empty", "图集无图可下载")
+        return "empty"
+    ocr_list = run_gallery_ocr(paths, cfg)
+    repo.set_ocr(aweme_id, ocr_list)
+    ok = bool(ocr_list)
+    repo.update_task(aweme_id, Step.OCR, "done" if ok else "empty",
+                     "" if ok else "图集 OCR 空结果")
+    return "done" if ok else "empty"
+
+
 def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
                 video_row: dict | None = None) -> str:
     """单视频逐 step 推进，返回终态（done/empty/error/skipped）。
@@ -57,7 +78,8 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
     captions 段：get_detail（TTL 缓存）→ extract_caption_if_any → set_transcript。
     asr 段：字幕已命中 → done 跳过；否则 read_stream(仅音频) → transcribe；
       读流自愈链耗尽（403）→ force 强刷 detail 换新 URL 重试一次。
-    ocr 段：T5 点亮，未实现时显式跳过（不标 done，重跑自然补上）。
+    ocr 段：视频走 read_stream 抽帧 → ocr_run；图集（aweme_type=68）走
+      download_gallery → run_gallery_ocr（T5.3，无音轨不抽帧）。
     """
     result = "skipped"
     for step in steps:
@@ -88,6 +110,10 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
                 result = "done"
                 continue
             row = video_row or {}
+            if int(row.get("aweme_type") or 0) == 68:  # 图集：无音轨（T5.3）
+                repo.update_task(aweme_id, Step.ASR, "done", "图集无音轨，跳过 ASR")
+                result = "done"
+                continue
             wav = cfg.paths.media / f"{aweme_id}.wav"
             if not wav.exists():
                 art = _read_with_selfheal(aweme_id, cfg, repo, ctx, row,
@@ -107,6 +133,10 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
                 result = "done"
                 continue
             row = video_row or {}
+            if int(row.get("aweme_type") or 0) == 68:  # 图集：直接下载原图 OCR（T5.3）
+                r = _gallery_ocr(aweme_id, cfg, repo, ctx)
+                result = r
+                continue
             art = _read_with_selfheal(aweme_id, cfg, repo, ctx, row,
                                       need_audio=False, need_frames=True)
             if art is None:
