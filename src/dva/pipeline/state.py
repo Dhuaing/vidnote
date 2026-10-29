@@ -1,0 +1,105 @@
+"""工序状态机驱动（实现文档 B.16）：幂等推进 + 三段式提取。
+
+三段约定：caption 命中 → 零网络结束；否则 media→asr（T4 点亮）；ocr 每步独立（T5）。
+幂等：task_state 已 done 的 step 直接跳过——重复调用 extract_one 无副作用（test_state）。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from random import uniform
+
+from dva.models import Step
+
+log = logging.getLogger("dva.state")
+
+_KNOWN_STEPS = ("captions", "asr", "ocr")
+
+
+from dva.browser.aweme_detail import fresh_detail
+from dva.extract.captions import extract_caption_if_any
+from dva.models import Step
+
+log = logging.getLogger("dva.state")
+
+_KNOWN_STEPS = ("captions", "asr", "ocr")
+
+
+def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx) -> str:
+    """单视频逐 step 推进，返回终态（done/empty/error/skipped）。
+
+    captions 段：fresh_detail → extract_caption_if_any → set_transcript。
+    asr/ocr 段：T4/T5 点亮，未实现时显式跳过（不标 done，重跑自然补上）。
+    """
+    result = "skipped"
+    for step in steps:
+        if step == "captions":
+            if not repo.pending([aweme_id], Step.CAPTION):
+                result = "done"  # 幂等：已处理
+                continue
+            detail = fresh_detail(ctx, aweme_id)
+            if not detail:
+                repo.update_task(aweme_id, Step.CAPTION, "error", "detail 未拦截到")
+                return "error"
+            repo.set_detail_fetched(aweme_id, int(time.time()))  # 供 T4.3 2h TTL 判断
+            t = extract_caption_if_any(ctx, detail, cfg.paths.cache / "srt", aweme_id)
+            if t is not None:
+                repo.set_transcript(t)
+                repo.update_task(aweme_id, Step.CAPTION, "done")
+                result = "done"
+            else:
+                # 字幕动作完成但无产出 → empty（ASR 兜底属于 T4 的 asr step）
+                repo.update_task(aweme_id, Step.CAPTION, "empty", "无字幕")
+                result = "empty"
+        elif step in ("asr", "ocr"):
+            log.info("step=%s 尚未点亮（T4/T5），跳过", step)
+        else:
+            log.warning("未知 step=%s，忽略", step)
+    return result
+
+
+def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
+                limit: int = 0, console=None) -> dict:
+    """遍历博主全部视频逐条 extract_one（主线程串行，detail_delay 频控）。
+
+    返回 stats 计数（done/empty/error/skipped）。中断无损：已 done 不重跑。
+    """
+    from dva.browser.session import close_session, open_session
+    from dva.db.repo import open_repo
+
+    console = console or _quiet_console()
+    _conn, repo = open_repo(cfg.paths.db)
+    videos = repo.all_videos(sec_uid)
+    batch = videos if limit <= 0 else videos[:limit]
+
+    stats: dict[str, int] = {"done": 0, "empty": 0, "error": 0, "skipped": 0}
+    if not batch:
+        console.print("[yellow]库内无该博主视频——先跑 dva discover[/yellow]")
+        return stats
+
+    console.print(f"[bold]extract 开始：{len(batch)} 条 × steps={steps}[/bold]")
+    ctx = open_session(cfg)
+    try:
+        for i, v in enumerate(batch, 1):
+            aid = v["aweme_id"]
+            try:
+                r = extract_one(aid, cfg, steps, repo, ctx)
+            except Exception as exc:  # noqa: BLE001 —— 单条失败不阻断（B.10 容错约定）
+                log.exception("extract_one %s 异常", aid)
+                repo.update_task(aid, Step.CAPTION, "error", str(exc)[:300])
+                r = "error"
+            stats[r] = stats.get(r, 0) + 1
+            if r != "skipped" or i == len(batch):
+                console.print(f"  [{i}/{len(batch)}] {aid} → {r}")
+            if i < len(batch):
+                time.sleep(uniform(*cfg.detail_delay))
+    finally:
+        close_session(ctx)
+    return stats
+
+
+def _quiet_console():
+    from rich.console import Console
+
+    return Console()

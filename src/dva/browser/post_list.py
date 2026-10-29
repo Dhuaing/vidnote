@@ -25,6 +25,14 @@ AWEME_POST_RE = re.compile(r"/aweme/v1/web/aweme/post/")
 PROFILE_RE = re.compile(r"/aweme/v1/web/user/profile/other/")
 
 
+def _wait_evt(page, evt: threading.Event, timeout: float) -> bool:
+    """等事件且不冻结 playwright 事件循环（threading.Event.wait 会停摆派发，禁止）。"""
+    deadline = time.time() + timeout
+    while not evt.is_set() and time.time() < deadline:
+        page.wait_for_timeout(300)
+    return evt.is_set()
+
+
 class RiskControlEvent(RuntimeError):
     """拦截到风控信号（HTTP 非 200 / API status_code 非 0）。"""
 
@@ -90,7 +98,7 @@ def open_profile_and_collect(
     console.print(f"[bold]打开主页：…/user/{sec_uid[:20]}…（最多采 {max_videos} 条）[/bold]")
     page.goto(f"https://www.douyin.com/user/{sec_uid}",
               wait_until="domcontentloaded", timeout=45_000)
-    profile_evt.wait(timeout=20)
+    _wait_evt(page, profile_evt, 20)
 
     # 网页版主页可能默认落在"精选"流（滚动=切视频而非加载作品列表）——尝试点开"作品"tab
     try:

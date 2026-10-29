@@ -184,6 +184,44 @@ def status(target: str) -> None:
     console.print(table)
 
 
+@app.command()
+def extract(
+    target: str,
+    steps: str = typer.Option("captions", help="逗号分隔：captions,asr,ocr（asr/ocr 在 T4/T5 点亮）"),
+    limit: int = typer.Option(0, "--limit", help="只处理前 N 条（0=全部）"),
+    subtitle_only: bool = typer.Option(True, "--subtitle-only", help="零下载档（当前唯一模式；T4 后可选下载）"),
+    keep_video: bool = typer.Option(False, "--keep-video", help="保留 mp4 调试档（T4 点亮）"),
+) -> None:
+    """提取内容：字幕线全链路（detail→cla_info→SRT→落库）（T3.2）。"""
+    from dva.browser.profile import resolve_target
+    from dva.config import load_config
+    from dva.db.repo import open_repo
+    from dva.pipeline.state import run_extract
+    from dva.report.render import render_skeleton
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+    step_list = tuple(s.strip() for s in steps.split(",") if s.strip())
+    unsupported = [s for s in step_list if s not in ("captions",)]
+    if unsupported:
+        console.print(f"[yellow]步骤 {unsupported} 尚未点亮（T4/T5），本轮自动跳过[/yellow]")
+
+    stats = run_extract(cfg, sec_uid, steps=step_list, limit=limit, console=console)
+
+    # 骨架预览：抽 3 条已完成的看数据流（正式报告在 T7.1）
+    _conn, repo = open_repo(cfg.paths.db)
+    samples: list[str] = []
+    for v in repo.all_videos(sec_uid):
+        t = repo.get_transcript(v["aweme_id"])
+        if t:
+            from dva.report.render import render_video_line
+
+            samples.append(render_video_line(v, t))
+        if len(samples) >= 3:
+            break
+    console.print(render_skeleton(stats, samples))
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")
