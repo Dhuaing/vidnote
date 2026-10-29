@@ -258,6 +258,79 @@ def report(target: str) -> None:
     build_report(cfg, sec_uid, console=console)
 
 
+@app.command()
+def run(
+    target: str,
+    max: int = typer.Option(100, "--max", help="discover 采集上限"),
+    limit: int = typer.Option(0, "--limit", help="extract/summarize 处理条数（0=全部）"),
+    skip_ocr: bool = typer.Option(False, "--skip-ocr", help="跳过 OCR 通道"),
+) -> None:
+    """一条龙（T7.2）：discover → extract → summarize → report。
+
+    无 DVA_LLM_KEY 时自动止步于 extract（前两步不需要 key）。
+    """
+    import os
+
+    from dva.browser.profile import resolve_target
+    from dva.config import load_config
+    from dva.pipeline.state import run_extract
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+
+    from dva.cli import discover as discover_cmd
+
+    discover_cmd(target, max_videos=max)
+    steps = ("captions", "asr") if skip_ocr else ("captions", "asr", "ocr")
+    run_extract(cfg, sec_uid, steps=steps, limit=limit, console=console)
+
+    if not os.environ.get("DVA_LLM_KEY"):
+        console.print("[yellow]DVA_LLM_KEY 未设置——止步于 extract；"
+                      "设置后运行 dva summarize / dva report 补完[/yellow]")
+        return
+    from dva.nlp.summarize import run_summarize
+
+    run_summarize(cfg, sec_uid, video_limit=limit, console=console)
+    from dva.nlp.report import build_report
+
+    build_report(cfg, sec_uid, console=console)
+
+
+@app.command()
+def retry(target: str, step: str = typer.Option("", "--step", help="只重置指定 step")) -> None:
+    """重置 error 状态为待处理（T7.2），下次 extract 自动重跑。"""
+    from dva.browser.profile import resolve_target
+    from dva.config import load_config
+    from dva.db.repo import open_repo
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+    _conn, repo = open_repo(cfg.paths.db)
+    n = repo.retry_errors(sec_uid, step or None)
+    console.print(f"[bold]已重置 {n} 条 error 记录[/bold]（重跑 dva extract 即续）")
+
+
+@app.command()
+def clean(what: str = typer.Argument("media", help="media | cache | all"),
+          yes: bool = typer.Option(False, "--yes", help="免确认")) -> None:
+    """清理产物（T7.2）：media=wav/帧, cache=detail/模型缓存。不动数据库。"""
+    import shutil
+    from dva.config import load_config
+
+    cfg = load_config()
+    targets = {"media": [cfg.paths.media], "cache": [cfg.paths.cache],
+               "all": [cfg.paths.media, cfg.paths.cache]}
+    if what not in targets:
+        console.print(f"[red]未知目标 {what}（可选 media/cache/all）[/red]")
+        raise typer.Exit(1)
+    if not yes:
+        console.print(f"[yellow]将删除：{targets[what]}——加 --yes 确认[/yellow]")
+        raise typer.Exit(0)
+    for d in targets[what]:
+        shutil.rmtree(d, ignore_errors=True)
+        console.print(f"[green]已清理 {d}[/green]")
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")

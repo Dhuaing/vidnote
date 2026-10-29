@@ -246,3 +246,16 @@ def test_run_summarize_persists_and_idempotent(cfg, monkeypatch, tmp_path):
     summarize_calls = [c for c in fake_openai.chat.completions.calls
                        if c["temperature"] == 0.2]
     assert len(summarize_calls) == 1                         # 第二次未触 LLM
+
+
+def test_retry_errors_resets(tmp_path):
+    from dva.models import Step
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": "a1", "desc": "x"}, sec_uid="sec-test")])
+    repo.update_task("a1", Step.ASR, "error", "boom")
+    repo.update_task("a1", Step.CAPTION, "done")
+    assert repo.retry_errors("sec-test", step="asr") == 1    # 只重置 asr
+    assert repo.pending(["a1"], Step.ASR) == {"a1"}          # 回到 pending
+    assert repo.pending(["a1"], Step.CAPTION) == set()       # done 不动

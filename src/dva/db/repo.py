@@ -194,6 +194,19 @@ class Repo:
         self.conn.commit()
 
     # ---- 状态机（task_state）---------------------------------------------
+    def retry_errors(self, sec_uid: str, step: str | None = None) -> int:
+        """T7.2 retry：重置该博主 error 状态（删 task_state 行回 pending）；可指定 step。"""
+        sql = "aweme_id IN (SELECT aweme_id FROM videos WHERE sec_uid=?)"
+        params: list = [sec_uid]
+        if step:
+            sql += " AND step=?"
+            params.append(step)
+        cur = self.conn.execute(
+            f"DELETE FROM task_state WHERE status='error' AND {sql}", (*params,))
+        n = cur.rowcount
+        self.conn.commit()
+        return n
+
     def update_task(self, aweme_id: str, step: Step | str,
                     status: str, error: str = "") -> None:
         step_v = step.value if isinstance(step, Step) else str(step)
