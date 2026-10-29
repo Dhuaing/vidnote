@@ -163,6 +163,7 @@ def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
     """
     from dva.browser.session import close_session, open_session
     from dva.db.repo import open_repo
+    from dva.pipeline.lock import SingleInstanceLock
 
     console = console or _quiet_console()
     _conn, repo = open_repo(cfg.paths.db)
@@ -174,6 +175,11 @@ def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
         console.print("[yellow]库内无该博主视频——先跑 dva discover[/yellow]")
         return stats
 
+    lock = SingleInstanceLock(cfg.paths.root / ".dva.lock")
+    if not lock.acquire():
+        console.print("[red]另一个 dva 进程正在运行（.dva.lock）——"
+                      "浏览器 profile 与数据库不能并行占用；删除锁文件可强制继续[/red]")
+        return stats
     console.print(f"[bold]extract 开始：{len(batch)} 条 × steps={steps}[/bold]")
     ctx = open_session(cfg)
     try:
@@ -192,6 +198,7 @@ def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
                 time.sleep(uniform(*cfg.detail_delay))
     finally:
         close_session(ctx)
+        lock.release()
     return stats
 
 
