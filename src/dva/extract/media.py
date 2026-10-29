@@ -95,11 +95,13 @@ def read_stream(aweme_id: str, urls: list[str], duration: int, out_dir: Path, cf
         log.info("直连全部失败 → 浏览器整读回退")
         try:
             tmp_mp4 = out_dir / f"{aweme_id}_tmp.mp4"
-            _browser_read(ctx, urls[0], tmp_mp4)
-            art = _run_ffmpeg_local(ffmpeg, tmp_mp4, out_dir, cfg, aweme_id,
-                                    need_audio, need_frames, keep_video, timeout)
-            if not keep_video:
-                tmp_mp4.unlink(missing_ok=True)
+            try:
+                _browser_read(ctx, urls[0], tmp_mp4)
+                art = _run_ffmpeg_local(ffmpeg, tmp_mp4, out_dir, cfg, aweme_id,
+                                        need_audio, need_frames, keep_video, timeout)
+            finally:
+                if not keep_video:  # 异常也清理（实测教训：首次 smoke 泄漏过 tmp.mp4）
+                    tmp_mp4.unlink(missing_ok=True)
             return art
         except MediaError as exc:
             last = str(exc)
