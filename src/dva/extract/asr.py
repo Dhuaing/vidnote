@@ -1,0 +1,81 @@
+"""ASR 转写（实现文档 B.11）：faster-whisper 单例引擎 + VAD + 提示注入 + 幻觉截断。
+
+- 引擎单例（模块级，进程内只加载一次）；
+- GPU 检测用 ctranslate2（无 torch 依赖）；显存不足自动降档一次；
+- 模型经 HF 镜像下载（HF_ENDPOINT 默认 hf-mirror.com，网络受限环境的实测选择）。
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from pathlib import Path
+
+from dva.extract.captions import merge_full
+from dva.models import Segment, Transcript
+
+log = logging.getLogger("dva.asr")
+
+_engine = None
+
+
+class AsrUnavailable(RuntimeError):
+    """引擎构建失败（模型下载失败/无计算资源）。"""
+
+
+def get_engine(cfg):
+    """单例引擎。compute：GPU=float16，CPU=cfg.asr_compute（默认 int8）。"""
+    global _engine
+    if _engine is not None:
+        return _engine
+    os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+    import ctranslate2
+    from faster_whisper import WhisperModel
+
+    device = "cuda" if ctranslate2.get_cuda_device_count() else "cpu"
+    compute = "float16" if device == "cuda" else cfg.asr_compute
+    try:
+        _engine = WhisperModel(cfg.asr_model, device=device, compute_type=compute,
+                               download_root=str(cfg.paths.cache / "models"))
+    except Exception as exc:  # noqa: BLE001
+        if "out of memory" in str(exc).lower() and cfg.asr_model != "small":
+            log.warning("显存不足 → 降档 small 重试")
+            _engine = WhisperModel("small", device=device, compute_type=compute,
+                                   download_root=str(cfg.paths.cache / "models"))
+        else:
+            raise AsrUnavailable(str(exc)) from exc
+    log.info("ASR 引擎就绪: model=%s device=%s compute=%s", cfg.asr_model, device, compute)
+    return _engine
+
+
+def trim_hallucination(segs: list[Segment], min_run: int = 5) -> tuple[list[Segment], bool]:
+    """连续 ≥min_run 段同文本（whisper 循环幻觉）→ 保留 1 段截掉其余。"""
+    out: list[Segment] = []
+    warned = False
+    i, n = 0, len(segs)
+    while i < n:
+        if i + min_run <= n and all(s.text == segs[i].text for s in segs[i:i + min_run]):
+            out.append(segs[i])
+            warned = True
+            i += min_run
+            while i < n and segs[i].text == out[-1].text:
+                i += 1
+        else:
+            out.append(segs[i])
+            i += 1
+    return out, warned
+
+
+def transcribe(wav: Path, hint: str, cfg) -> Transcript:
+    """wav → Transcript(source=asr)。VAD 过滤静音 + 主题提示注入 + 幻觉截断。"""
+    model = get_engine(cfg)
+    kwargs: dict = {"language": "zh", "vad_filter": True}
+    if hint:
+        kwargs["initial_prompt"] = f"主题：{hint[:120]}"
+    raw_iter, _info = model.transcribe(str(wav), **kwargs)
+    segs = [Segment(start=s.start, end=s.end, text=s.text.strip())
+            for s in raw_iter if s.text and s.text.strip()]
+    segs, warned_h = trim_hallucination(segs)
+    full, warned_m = merge_full(segs)
+    return Transcript(aweme_id="", source="asr", lang="zh", full_text=full,
+                      segments=segs, quality_warning=warned_h or warned_m)

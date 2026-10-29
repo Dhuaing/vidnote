@@ -76,3 +76,45 @@ def test_extract_one_no_detail_is_error(repo, cfg, monkeypatch):
     monkeypatch.setattr(state, "fresh_detail", lambda ctx, aid, timeout=20: None)
     r = state.extract_one(aid3, cfg, ("captions",), repo, ctx=None)
     assert r == "error"                              # detail 拦截不到 → error（不吞）
+
+
+def test_extract_one_asr_fills_after_caption_empty(repo, cfg, monkeypatch):
+    """caption empty → asr 段兜底产出（双通道衔接）。"""
+    from dva.models import Segment, Transcript
+
+    aid4 = "7770000000000000002"
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": aid4, "desc": "口播测试", "duration": 98})])
+    empty_detail = json.loads((FIX / "cla_info_empty.json").read_text("utf-8"))["aweme_detail"]
+    monkeypatch.setattr(state, "fresh_detail", lambda ctx, x, timeout=20: empty_detail)
+    fake_t = Transcript(aweme_id=aid4, source="asr", full_text="转写结果",
+                        segments=[Segment(start=0, end=1, text="转写结果")])
+    monkeypatch.setattr(state, "read_stream", lambda *a, **k: None)
+    monkeypatch.setattr(state, "asr_transcribe", lambda wav, hint, cfg: fake_t)
+
+    row = {"duration": 98, "desc": "口播测试"}
+    r1 = state.extract_one(aid4, cfg, ("captions", "asr"), repo, ctx=None, video_row=row)
+    assert r1 == "done"
+    got = repo.get_transcript(aid4)
+    assert got["source"] == "asr" and got["full_text"] == "转写结果"
+
+    r2 = state.extract_one(aid4, cfg, ("captions", "asr"), repo, ctx=None, video_row=row)
+    assert r2 == "done"                              # 幂等：ASR 段已完成
+
+
+def test_extract_one_asr_skips_when_caption_hit(repo, cfg, monkeypatch):
+    """字幕命中的视频，ASR 段直接 done（不触网不转写）。"""
+    detail = json.loads((FIX / "aweme_detail.json").read_text("utf-8"))["aweme_detail"]
+    caption = json.loads((FIX / "caption.json").read_text("utf-8"))
+    monkeypatch.setattr(state, "fresh_detail", lambda ctx, x, timeout=20: detail)
+    monkeypatch.setattr("dva.extract.captions.fetch_caption_json", lambda ctx, url: caption)
+
+    def _boom(*a, **k):  # ASR 被调用即失败
+        raise AssertionError("ASR 不应被调用")
+
+    monkeypatch.setattr(state, "asr_transcribe", _boom)
+
+    r = state.extract_one(AID, cfg, ("captions", "asr"), repo, ctx=None,
+                          video_row={"duration": 62, "desc": "x"})
+    assert r == "done"
+    assert repo.get_transcript(AID)["source"] == "caption"

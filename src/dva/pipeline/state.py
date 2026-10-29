@@ -18,7 +18,10 @@ _KNOWN_STEPS = ("captions", "asr", "ocr")
 
 
 from dva.browser.aweme_detail import fresh_detail
+from dva.extract.asr import transcribe as asr_transcribe
 from dva.extract.captions import extract_caption_if_any
+from dva.extract.downloader import resolve_stream_urls
+from dva.extract.media import read_stream
 from dva.models import Step
 
 log = logging.getLogger("dva.state")
@@ -26,11 +29,13 @@ log = logging.getLogger("dva.state")
 _KNOWN_STEPS = ("captions", "asr", "ocr")
 
 
-def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx) -> str:
+def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
+                video_row: dict | None = None) -> str:
     """单视频逐 step 推进，返回终态（done/empty/error/skipped）。
 
     captions 段：fresh_detail → extract_caption_if_any → set_transcript。
-    asr/ocr 段：T4/T5 点亮，未实现时显式跳过（不标 done，重跑自然补上）。
+    asr 段：字幕已命中 → done 跳过；否则 read_stream(仅音频) → transcribe。
+    ocr 段：T5 点亮，未实现时显式跳过（不标 done，重跑自然补上）。
     """
     result = "skipped"
     for step in steps:
@@ -52,8 +57,35 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx) -> str:
                 # 字幕动作完成但无产出 → empty（ASR 兜底属于 T4 的 asr step）
                 repo.update_task(aweme_id, Step.CAPTION, "empty", "无字幕")
                 result = "empty"
-        elif step in ("asr", "ocr"):
-            log.info("step=%s 尚未点亮（T4/T5），跳过", step)
+        elif step == "asr":
+            if not repo.pending([aweme_id], Step.ASR):
+                result = "done"
+                continue
+            if repo.get_transcript(aweme_id):  # 字幕已命中 → ASR 无需
+                repo.update_task(aweme_id, Step.ASR, "done", "字幕已命中，跳过 ASR")
+                result = "done"
+                continue
+            row = video_row or {}
+            wav = cfg.paths.media / f"{aweme_id}.wav"
+            if not wav.exists():
+                detail = fresh_detail(ctx, aweme_id)
+                lowbr, fb = resolve_stream_urls(detail or {})
+                urls = [u for u in (lowbr, fb) if u]
+                if not urls:
+                    repo.update_task(aweme_id, Step.ASR, "error", "无可播放地址")
+                    return "error"
+                read_stream(aweme_id, urls, int(row.get("duration") or 0),
+                            cfg.paths.media, cfg, ctx=ctx,
+                            need_audio=True, need_frames=False)
+            t = asr_transcribe(wav, str(row.get("desc") or ""), cfg)
+            t.aweme_id = aweme_id
+            repo.set_transcript(t)
+            ok = bool(t.full_text)
+            repo.update_task(aweme_id, Step.ASR, "done" if ok else "empty",
+                             "" if ok else "ASR 空结果")
+            result = "done" if ok else "empty"
+        elif step == "ocr":
+            log.info("step=ocr 尚未点亮（T5），跳过")
         else:
             log.warning("未知 step=%s，忽略", step)
     return result
@@ -84,7 +116,7 @@ def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
         for i, v in enumerate(batch, 1):
             aid = v["aweme_id"]
             try:
-                r = extract_one(aid, cfg, steps, repo, ctx)
+                r = extract_one(aid, cfg, steps, repo, ctx, video_row=v)
             except Exception as exc:  # noqa: BLE001 —— 单条失败不阻断（B.10 容错约定）
                 log.exception("extract_one %s 异常", aid)
                 repo.update_task(aid, Step.CAPTION, "error", str(exc)[:300])
