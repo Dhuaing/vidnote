@@ -10,9 +10,13 @@ from __future__ import annotations
 import logging
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from dva.extract.captions import merge_full
 from dva.models import Segment, Transcript
+
+if TYPE_CHECKING:
+    from numpy import ndarray
 
 log = logging.getLogger("dva.asr")
 
@@ -69,13 +73,33 @@ def trim_hallucination(segs: list[Segment], min_run: int = 5) -> tuple[list[Segm
     return out, warned
 
 
+def _decode_wav(path: Path) -> "ndarray":
+    """stdlib wave 解码（实测修正：av 19 移除 metadata_errors，faster-whisper 的
+    decode_audio 撞版本不兼容）——我们的 wav 由自己 ffmpeg 产出（16k mono PCM16），
+    格式完全受控，直接 ndarray 喂模型，不再依赖 PyAV。"""
+    import wave
+
+    import numpy as np
+
+    with wave.open(str(path), "rb") as w:
+        n = w.getnframes()
+        raw = w.readframes(n)
+        if w.getsampwidth() != 2 or w.getnchannels() != 1:
+            raise AsrUnavailable(f"wav 格式异常（需 16bit mono）: {path}")
+        audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if not len(audio):
+        raise AsrUnavailable(f"wav 零样本: {path}")
+    return audio
+
+
 def transcribe(wav: Path, hint: str, cfg) -> Transcript:
     """wav → Transcript(source=asr)。VAD 过滤静音 + 主题提示注入 + 幻觉截断。"""
     model = get_engine(cfg)
+    audio = _decode_wav(wav)
     kwargs: dict = {"language": "zh", "vad_filter": True}
     if hint:
         kwargs["initial_prompt"] = f"主题：{hint[:120]}"
-    raw_iter, _info = model.transcribe(str(wav), **kwargs)
+    raw_iter, _info = model.transcribe(audio, **kwargs)
     segs = [Segment(start=s.start, end=s.end, text=s.text.strip())
             for s in raw_iter if s.text and s.text.strip()]
     segs, warned_h = trim_hallucination(segs)
