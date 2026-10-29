@@ -15,11 +15,39 @@ from dva.extract.asr import transcribe as asr_transcribe
 from dva.extract.captions import extract_caption_if_any
 from dva.extract.downloader import resolve_stream_urls
 from dva.extract.media import read_stream
-from dva.models import Step
+from dva.extract.ocr_frames import run as ocr_run
+from dva.models import Segment, Step
 
 log = logging.getLogger("dva.state")
 
 _KNOWN_STEPS = ("captions", "asr", "ocr")
+
+
+def _read_with_selfheal(aweme_id: str, cfg, repo, ctx, row: dict,
+                        need_audio: bool, need_frames: bool):
+    """读流（T4.3 自愈链）：URL 全败且 403 → force 强刷 detail 换新地址重试一次。
+
+    返回 Artifacts；无可播放地址返回 None。
+    """
+    lowbr, fb = resolve_stream_urls(get_detail(ctx, aweme_id, cfg, repo))
+    urls = [u for u in (lowbr, fb) if u]
+    if not urls:
+        return None
+    kwargs = dict(aweme_id=aweme_id, urls=urls, duration=int(row.get("duration") or 0),
+                  out_dir=cfg.paths.media, cfg=cfg, ctx=ctx,
+                  need_audio=need_audio, need_frames=need_frames)
+    try:
+        return read_stream(**kwargs)
+    except SelfHealExhausted as exc:
+        if "403" not in str(exc) and "Forbidden" not in str(exc):
+            raise
+        log.warning("读流 403 → 强刷 detail 重试一次（aweme=%s）", aweme_id)
+        lowbr, fb = resolve_stream_urls(
+            get_detail(ctx, aweme_id, cfg, repo, force=True))
+        if not (lowbr or fb):
+            return None
+        kwargs["urls"] = [u for u in (lowbr, fb) if u]
+        return read_stream(**kwargs)
 
 
 def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
@@ -62,29 +90,11 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
             row = video_row or {}
             wav = cfg.paths.media / f"{aweme_id}.wav"
             if not wav.exists():
-                lowbr, fb = resolve_stream_urls(
-                    get_detail(ctx, aweme_id, cfg, repo))
-                urls = [u for u in (lowbr, fb) if u]
-                if not urls:
+                art = _read_with_selfheal(aweme_id, cfg, repo, ctx, row,
+                                          need_audio=True, need_frames=False)
+                if art is None:
                     repo.update_task(aweme_id, Step.ASR, "error", "无可播放地址")
                     return "error"
-                try:
-                    read_stream(aweme_id, urls, int(row.get("duration") or 0),
-                                cfg.paths.media, cfg, ctx=ctx,
-                                need_audio=True, need_frames=False)
-                except SelfHealExhausted as exc:  # 403 自愈链（T4.3）：强刷 detail 换新 URL 重试一次
-                    if "403" not in str(exc) and "Forbidden" not in str(exc):
-                        raise
-                    log.warning("读流 403 → 强刷 detail 重试一次（aweme=%s）", aweme_id)
-                    lowbr, fb = resolve_stream_urls(
-                        get_detail(ctx, aweme_id, cfg, repo, force=True))
-                    urls = [u for u in (lowbr, fb) if u]
-                    if not urls:
-                        repo.update_task(aweme_id, Step.ASR, "error", "403 后强刷仍无地址")
-                        return "error"
-                    read_stream(aweme_id, urls, int(row.get("duration") or 0),
-                                cfg.paths.media, cfg, ctx=ctx,
-                                need_audio=True, need_frames=False)
             t = asr_transcribe(wav, str(row.get("desc") or ""), cfg)
             t.aweme_id = aweme_id
             repo.set_transcript(t)
@@ -93,7 +103,23 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
                              "" if ok else "ASR 空结果")
             result = "done" if ok else "empty"
         elif step == "ocr":
-            log.info("step=ocr 尚未点亮（T5），跳过")
+            if not repo.pending([aweme_id], Step.OCR):
+                result = "done"
+                continue
+            row = video_row or {}
+            art = _read_with_selfheal(aweme_id, cfg, repo, ctx, row,
+                                      need_audio=False, need_frames=True)
+            if art is None:
+                repo.update_task(aweme_id, Step.OCR, "error", "无可播放地址")
+                return "error"
+            t = repo.get_transcript(aweme_id) or {}
+            segs = [Segment(**s) for s in (t.get("segments") or [])]
+            ocr_list = ocr_run(art.frames, str(t.get("full_text") or ""), segs, cfg)
+            repo.set_ocr(aweme_id, ocr_list)
+            ok = bool(ocr_list)
+            repo.update_task(aweme_id, Step.OCR, "done" if ok else "empty",
+                             "" if ok else "OCR 空结果")
+            result = "done" if ok else "empty"
         else:
             log.warning("未知 step=%s，忽略", step)
     return result

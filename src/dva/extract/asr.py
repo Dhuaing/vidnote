@@ -27,8 +27,25 @@ class AsrUnavailable(RuntimeError):
     """引擎构建失败（模型下载失败/无计算资源）。"""
 
 
-def get_engine(cfg):
-    """单例引擎。compute：GPU=float16，CPU=cfg.asr_compute（默认 int8）。"""
+def _cuda_usable() -> bool:
+    """GPU 可用性探测（实测修正：WhisperModel(device='cuda') 构建不报错，
+    第一次 encode 才因缺 cublas64_12.dll 炸——构建前先 ctypes 试加载。"""
+    import ctypes
+
+    try:
+        for dll in ("cublas64_12.dll", "cudart64_12.dll"):
+            ctypes.WinDLL(dll)
+        return True
+    except OSError:
+        log.warning("检测到 CUDA 设备但运行库缺失（cublas64_12/cudart64_12）→ 回落 CPU")
+        return False
+
+
+def get_engine(cfg, force_cpu: bool = False):
+    """单例引擎。compute：GPU=float16，CPU=cfg.asr_compute（默认 int8）。
+
+    GPU 是加速项不是硬依赖：运行库缺失/OOM 均自动回落 CPU。
+    """
     global _engine
     if _engine is not None:
         return _engine
@@ -39,20 +56,32 @@ def get_engine(cfg):
     import ctranslate2
     from faster_whisper import WhisperModel
 
-    device = "cuda" if ctranslate2.get_cuda_device_count() else "cpu"
-    compute = "float16" if device == "cuda" else cfg.asr_compute
-    try:
-        _engine = WhisperModel(cfg.asr_model, device=device, compute_type=compute,
-                               download_root=str(cfg.paths.cache / "models"))
-    except Exception as exc:  # noqa: BLE001
-        if "out of memory" in str(exc).lower() and cfg.asr_model != "small":
-            log.warning("显存不足 → 降档 small 重试")
-            _engine = WhisperModel("small", device=device, compute_type=compute,
-                                   download_root=str(cfg.paths.cache / "models"))
-        else:
-            raise AsrUnavailable(str(exc)) from exc
-    log.info("ASR 引擎就绪: model=%s device=%s compute=%s", cfg.asr_model, device, compute)
-    return _engine
+    has_cuda = bool(ctranslate2.get_cuda_device_count()) and not force_cpu \
+        and _cuda_usable()
+    attempts = ([("cuda", "float16"), ("cpu", cfg.asr_compute)] if has_cuda
+                else [("cpu", cfg.asr_compute)])
+    last_exc: Exception | None = None
+    for device, compute in attempts:  # GPU 失败 → CPU 兜底；OOM → 降档 small
+        model_name = cfg.asr_model
+        try:
+            try:
+                _engine = WhisperModel(model_name, device=device, compute_type=compute,
+                                       download_root=str(cfg.paths.cache / "models"))
+            except Exception as exc:
+                if "out of memory" in str(exc).lower() and model_name != "small":
+                    log.warning("显存不足 → 降档 small 重试")
+                    model_name = "small"
+                    _engine = WhisperModel(model_name, device=device, compute_type=compute,
+                                           download_root=str(cfg.paths.cache / "models"))
+                else:
+                    raise
+            log.info("ASR 引擎就绪: model=%s device=%s compute=%s",
+                     model_name, device, compute)
+            return _engine
+        except Exception as exc:  # noqa: BLE001 —— 本档失败降下一档
+            last_exc = exc
+            log.warning("ASR 构建失败（device=%s）: %s", device, exc)
+    raise AsrUnavailable(str(last_exc))
 
 
 def trim_hallucination(segs: list[Segment], min_run: int = 5) -> tuple[list[Segment], bool]:
@@ -92,16 +121,28 @@ def _decode_wav(path: Path) -> "ndarray":
     return audio
 
 
+def _collect(model, audio, kwargs: dict) -> list[Segment]:
+    return [Segment(start=s.start, end=s.end, text=s.text.strip())
+            for s in model.transcribe(audio, **kwargs)[0]
+            if s.text and s.text.strip()]
+
+
 def transcribe(wav: Path, hint: str, cfg) -> Transcript:
     """wav → Transcript(source=asr)。VAD 过滤静音 + 主题提示注入 + 幻觉截断。"""
+    global _engine
     model = get_engine(cfg)
     audio = _decode_wav(wav)
     kwargs: dict = {"language": "zh", "vad_filter": True}
     if hint:
         kwargs["initial_prompt"] = f"主题：{hint[:120]}"
-    raw_iter, _info = model.transcribe(audio, **kwargs)
-    segs = [Segment(start=s.start, end=s.end, text=s.text.strip())
-            for s in raw_iter if s.text and s.text.strip()]
+    try:
+        segs = _collect(model, audio, kwargs)
+    except RuntimeError as exc:  # GPU 运行时错误（构建期探测兜不住的）→ CPU 重试一次
+        if not any(k in str(exc).lower() for k in ("cublas", "cudart", "cudnn", ".dll", "cuda")):
+            raise
+        log.warning("GPU 转写失败 → 强制 CPU 重试: %s", exc)
+        _engine = None
+        segs = _collect(get_engine(cfg, force_cpu=True), audio, kwargs)
     segs, warned_h = trim_hallucination(segs)
     full, warned_m = merge_full(segs)
     return Transcript(aweme_id="", source="asr", lang="zh", full_text=full,

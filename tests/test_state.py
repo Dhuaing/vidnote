@@ -95,7 +95,10 @@ def test_extract_one_asr_fills_after_caption_empty(repo, cfg, monkeypatch):
     monkeypatch.setattr(state, "get_detail", lambda ctx, aid, *a, **k: empty_detail)
     fake_t = Transcript(aweme_id=aid4, source="asr", full_text="转写结果",
                         segments=[Segment(start=0, end=1, text="转写结果")])
-    monkeypatch.setattr(state, "read_stream", lambda *a, **k: None)
+    from dva.extract.media import Artifacts
+
+    monkeypatch.setattr(state, "_read_with_selfheal",
+                        lambda *a, **k: Artifacts())            # wav 路径由 asr_transcribe mock 消化
     monkeypatch.setattr(state, "asr_transcribe", lambda wav, hint, cfg: fake_t)
 
     row = {"duration": 98, "desc": "口播测试"}
@@ -124,3 +127,36 @@ def test_extract_one_asr_skips_when_caption_hit(repo, cfg, monkeypatch):
                           video_row={"duration": 62, "desc": "x"})
     assert r == "done"
     assert repo.get_transcript(AID)["source"] == "caption"
+
+
+def test_extract_one_ocr_persists_frames(repo, cfg, tmp_path, monkeypatch):
+    """ocr 段：读帧 → ocr_run → set_ocr 落库（mock 读流与识别，零网络零模型）。"""
+    from dva.extract.media import Artifacts
+    from dva.models import OcrFrame, Segment, Transcript
+
+    aid5 = "7770000000000000003"
+    repo.upsert_videos([VideoMeta.from_raw({"aweme_id": aid5, "duration": 98})])
+    repo.set_transcript(Transcript(aweme_id=aid5, source="asr", full_text="口播正文",
+                                   segments=[Segment(start=0, end=1, text="口播正文")]))
+
+    frames = [(0.0, tmp_path / "f1.jpg"), (2.0, tmp_path / "f2.jpg")]
+    monkeypatch.setattr(state, "_read_with_selfheal",
+                        lambda *a, **k: Artifacts(frames=frames))
+
+    def fake_run(got_frames, full_text, segs, cfg):
+        assert got_frames == frames and full_text == "口播正文"
+        assert len(segs) == 1
+        return [OcrFrame(t=0.0, text="画面代码", conf=0.9)]
+
+    monkeypatch.setattr(state, "ocr_run", fake_run)
+
+    r = state.extract_one(aid5, cfg, ("ocr",), repo, ctx=None,
+                          video_row={"duration": 98})
+    assert r == "done"
+    row = repo.conn.execute(
+        "SELECT frames FROM ocr_frames WHERE aweme_id=?", (aid5,)).fetchone()
+    assert "画面代码" in row["frames"]
+
+    r2 = state.extract_one(aid5, cfg, ("ocr",), repo, ctx=None,
+                           video_row={"duration": 98})
+    assert r2 == "done"                                # 幂等

@@ -202,9 +202,9 @@ def extract(
     cfg = load_config()
     sec_uid = resolve_target(target)
     step_list = tuple(s.strip() for s in steps.split(",") if s.strip())
-    unsupported = [s for s in step_list if s not in ("captions", "asr")]
+    unsupported = [s for s in step_list if s not in ("captions", "asr", "ocr")]
     if unsupported:
-        console.print(f"[yellow]步骤 {unsupported} 尚未点亮（T5/T8），本轮自动跳过[/yellow]")
+        console.print(f"[yellow]步骤 {unsupported} 不认识，已忽略[/yellow]")
 
     stats = run_extract(cfg, sec_uid, steps=step_list, limit=limit, console=console)
 
