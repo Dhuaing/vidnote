@@ -113,6 +113,77 @@ def stealth_check(times: int = typer.Option(10, "--times", help="冷启动轮数
         raise typer.Exit(code=1)
 
 
+@app.command()
+def discover(target: str, max_videos: int = typer.Option(100, "--max", help="最多采集条数")) -> None:
+    """采集博主主页：滚动全部视频元数据，边滚边落库（T2.2）。"""
+    from dva.browser.post_list import open_profile_and_collect
+    from dva.browser.profile import resolve_target
+    from dva.browser.session import close_session, open_session
+    from dva.config import load_config
+    from dva.db.repo import open_repo
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+    ctx = open_session(cfg)
+    try:
+        profile, metas = open_profile_and_collect(ctx, sec_uid, cfg, max_videos, console)
+        _conn, repo = open_repo(cfg.paths.db)
+        if profile:
+            repo.upsert_blogger(profile)
+        count = repo.video_count(sec_uid)
+        console.print(f"[green]✓ 采集完成：本次 {len(metas)} 条，库内共 {count} 条[/green]")
+        if profile and profile.aweme_count:
+            diff = profile.aweme_count - count
+            threshold = max(5, int(profile.aweme_count * 0.1))
+            ok = diff <= threshold
+            color, mark = ("green", "✓") if ok else ("red", "✗")
+            console.print(
+                f"[{color}]{mark} 对账：作品数 {profile.aweme_count} vs 采集 {count}"
+                f"，差 {diff}（阈值 {threshold}）[/{color}]"
+            )
+    finally:
+        close_session(ctx)
+
+
+@app.command()
+def status(target: str) -> None:
+    """对账：采集数 vs 博主作品数 + 各工序状态统计（T2.3）。"""
+    import json as _json
+
+    from dva.browser.profile import resolve_target
+    from dva.config import load_config
+    from dva.db.repo import open_repo
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+    _conn, repo = open_repo(cfg.paths.db)
+    b = repo.blogger(sec_uid)
+    count = repo.video_count(sec_uid)
+
+    table = Table(title=f"dva status · {(b or {}).get('nickname') or sec_uid[:20]}…")
+    table.add_column("项")
+    table.add_column("值")
+    if b:
+        table.add_row("博主", f"{b['nickname']}（粉丝 {b['follower_count']}）")
+        table.add_row("作品数(接口)", str(b["aweme_count"]))
+        diff = (b["aweme_count"] or 0) - count
+        threshold = max(5, int((b["aweme_count"] or 0) * 0.1))
+        ok = diff <= threshold
+        table.add_row("对账", f"采集 {count} / 差 {diff}（阈值 {threshold}）"
+                              f"{'✓' if ok else '✗ ≤ 重跑可增量补齐' if not ok else ''}")
+    table.add_row("库内采集数", str(count))
+
+    for step, by_status in repo.status_stats(sec_uid).items():
+        table.add_row(f"工序 {step}", ", ".join(f"{k}={v}" for k, v in by_status.items()))
+
+    pins = sum(
+        1 for v in repo.all_videos(sec_uid)
+        if v.get("raw_post") and _json.loads(v["raw_post"]).get("is_top") == 1
+    )
+    table.add_row("置顶(pin)", f"{pins} 条（is_top=1，实测字段；随 raw 落库）")
+    console.print(table)
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")

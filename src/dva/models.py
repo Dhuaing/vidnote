@@ -153,3 +153,18 @@ def parse_detail(aweme_detail: dict) -> VideoMeta | None:
     """
     aw = (aweme_detail or {}).get("aweme_detail") or aweme_detail or {}
     return VideoMeta.safe_from_raw(aw)
+
+
+def parse_profile(entry: dict) -> BlogMeta | None:
+    """user/profile 响应 → BlogMeta（解析收口，纯函数；失败返回 None）。"""
+    u = (entry or {}).get("user") or {}
+    if not u.get("sec_uid"):
+        return None
+    return BlogMeta(
+        sec_uid=str(u["sec_uid"]),
+        nickname=str(u.get("nickname") or ""),
+        signature=str(u.get("signature") or ""),
+        follower_count=int(u.get("follower_count") or 0),
+        aweme_count=int(u.get("aweme_count") or 0),
+        raw=u,
+    )

@@ -1,11 +1,11 @@
 {
-  "_comment": "aweme/post 列表页回放 fixture（脱敏合成，字段名贴真实抓包）。page1: 置顶(is_head)+普通视频, has_more=1; page2: 图集(aweme_type=68)+坏单条x2, has_more=0。T2.1 起被 test_parse_post.py 回放；字段迁移时优先修此文件。",
+  "_comment": "aweme/post 列表页回放 fixture（脱敏合成，字段名贴真实抓包）。page1: 置顶(is_top=1)+普通视频, has_more=1; page2: 图集(aweme_type=68)+坏单条x2, has_more=0。T2.1 起被 test_parse_post.py 回放；字段迁移时优先修此文件。实测（2026-10-29）：置顶标记字段为 is_top（int），非 is_head。",
   "page1": {
     "aweme_list": [
       {
         "aweme_id": "7430010000000000001",
         "desc": "置顶：三步搞定葱油拌面 #美食教程 #拌面",
-        "is_head": true,
+        "is_top": 1,
         "aweme_type": 0,
         "create_time": 1761000000,
         "video": {

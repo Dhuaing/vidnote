@@ -28,7 +28,7 @@ def test_page1_parses_and_has_more(post_pages):
     assert has_more is True
     assert [m.aweme_id for m in metas] == ["7430010000000000001", "7430010000000000002"]
     top = metas[0]
-    assert top.raw.get("is_head") is True          # 置顶标记保留在 raw（T2.3 status 依赖）
+    assert top.raw.get("is_top") == 1              # 置顶标记保留在 raw（T2.3 status 依赖；实测字段 is_top）
     assert top.duration == 47                       # ms → s 归一
     assert top.hashtags == ["美食教程", "拌面"]
     assert top.stats["digg_count"] == 42000
