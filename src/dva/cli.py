@@ -191,6 +191,7 @@ def extract(
     limit: int = typer.Option(0, "--limit", help="只处理前 N 条（0=全部）"),
     subtitle_only: bool = typer.Option(True, "--subtitle-only", help="零下载档（当前唯一模式；T4 后可选下载）"),
     keep_video: bool = typer.Option(False, "--keep-video", help="保留 mp4 调试档（T4 点亮）"),
+    parallel: bool = typer.Option(False, "--parallel", help="并行流水线（T8.1）：读流与 ASR/OCR 计算重叠"),
 ) -> None:
     """提取内容：字幕线全链路（detail→cla_info→SRT→落库）（T3.2）。"""
     from dva.browser.profile import resolve_target
@@ -206,7 +207,14 @@ def extract(
     if unsupported:
         console.print(f"[yellow]步骤 {unsupported} 不认识，已忽略[/yellow]")
 
-    stats = run_extract(cfg, sec_uid, steps=step_list, limit=limit, console=console)
+    if parallel:
+        from dva.pipeline.parallel import run_extract_parallel
+
+        stats = run_extract_parallel(cfg, sec_uid, steps=step_list, limit=limit,
+                                     console=console)
+    else:
+        stats = run_extract(cfg, sec_uid, steps=step_list, limit=limit,
+                            console=console)
 
     # 骨架预览：抽 3 条已完成的看数据流（正式报告在 T7.1）
     _conn, repo = open_repo(cfg.paths.db)
