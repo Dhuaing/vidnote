@@ -41,6 +41,10 @@ class SingleInstanceLock:
     def release(self) -> None:
         self.path.unlink(missing_ok=True)
 
+    def held(self) -> bool:
+        """锁是否被活进程持有（只查不取——API 层 409 用）。"""
+        return self.path.exists() and not self._stale()
+
     def _stale(self) -> bool:
         try:
             data = json.loads(self.path.read_text("utf-8"))

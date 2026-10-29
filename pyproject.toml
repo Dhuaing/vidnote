@@ -22,6 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+ui = ["fastapi>=0.115", "uvicorn>=0.30"]
 
 [project.scripts]
 dva = "dva.cli:main"

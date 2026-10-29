@@ -324,6 +324,17 @@ def run(
 
 
 @app.command()
+def serve(port: int = typer.Option(8000, "--port", help="HTTP 端口")) -> None:
+    """启动本地 UI 服务（T9.1）：FastAPI + 浏览器打开 http://127.0.0.1:{port}。"""
+    import uvicorn
+
+    from dva.api import create_app
+
+    console.print(f"[bold]dva serve → http://127.0.0.1:{port}[/bold]")
+    uvicorn.run(create_app(), host="127.0.0.1", port=port)
+
+
+@app.command()
 def retry(target: str, step: str = typer.Option("", "--step", help="只重置指定 step")) -> None:
     """重置 error 状态为待处理（T7.2），下次 extract 自动重跑。"""
     from dva.browser.profile import resolve_target
