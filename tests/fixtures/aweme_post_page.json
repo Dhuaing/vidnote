@@ -1,0 +1,53 @@
+{
+  "_comment": "aweme/post 列表页回放 fixture（脱敏合成，字段名贴真实抓包）。page1: 置顶(is_head)+普通视频, has_more=1; page2: 图集(aweme_type=68)+坏单条x2, has_more=0。T2.1 起被 test_parse_post.py 回放；字段迁移时优先修此文件。",
+  "page1": {
+    "aweme_list": [
+      {
+        "aweme_id": "7430010000000000001",
+        "desc": "置顶：三步搞定葱油拌面 #美食教程 #拌面",
+        "is_head": true,
+        "aweme_type": 0,
+        "create_time": 1761000000,
+        "video": {
+          "duration": 47000,
+          "cover": { "url_list": ["https://p3-sign.douyinpic.com/fixture/cover1~c5.jpeg"] }
+        },
+        "statistics": { "digg_count": 42000, "comment_count": 800, "share_count": 300, "collect_count": 9000, "play_count": 1200000 },
+        "author": { "sec_uid": "MS4wLjABAAAA_fixture_author" }
+      },
+      {
+        "aweme_id": "7430010000000000002",
+        "desc": "深夜放毒：爆浆芝士鸡排 #街头美食 #探店",
+        "aweme_type": 0,
+        "create_time": 1760913600,
+        "video": { "duration": 62000 },
+        "statistics": { "digg_count": 18000, "comment_count": 420, "share_count": 90, "collect_count": 3600, "play_count": 500000 },
+        "author": { "sec_uid": "MS4wLjABAAAA_fixture_author" }
+      }
+    ],
+    "has_more": 1,
+    "max_cursor": 1760913600000,
+    "status_code": 0
+  },
+  "page2": {
+    "aweme_list": [
+      {
+        "aweme_id": "7430010000000000003",
+        "desc": "本周探店地图（图集版）#探店 #城市漫游",
+        "aweme_type": 68,
+        "create_time": 1760827200,
+        "images": [
+          { "url_list": ["https://p3-sign.douyinpic.com/fixture/img1.jpeg"] },
+          { "url_list": ["https://p3-sign.douyinpic.com/fixture/img2.jpeg"] }
+        ],
+        "statistics": { "digg_count": 9000, "comment_count": 150, "share_count": 60, "collect_count": 2000, "play_count": 300000 },
+        "author": { "sec_uid": "MS4wLjABAAAA_fixture_author" }
+      },
+      { "desc": "坏单条：缺 aweme_id，解析应跳过", "create_time": 1760820000 },
+      {}
+    ],
+    "has_more": 0,
+    "max_cursor": 0,
+    "status_code": 0
+  }
+}

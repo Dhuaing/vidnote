@@ -1,0 +1,9 @@
+{
+  "_comment": "字幕文件回放 fixture（caption_infos[].Url 拉回的 JSON，YouTube timedtext 风格）。T3.1 extract_caption 断言 events → Segment 转换：t=(tStartMs)/1000, seg 文本=segs[].utf8 拼接。",
+  "events": [
+    { "tStartMs": 0, "dDurationMs": 1800, "segs": [ { "utf8": "今天教大家" }, { "utf8": "三步搞定葱油拌面" } ] },
+    { "tStartMs": 1800, "dDurationMs": 2200, "segs": [ { "utf8": "第一步，烧一锅水" } ] },
+    { "tStartMs": 4000, "dDurationMs": 2500, "segs": [ { "utf8": "第二步，生抽香醋白糖调汁" } ] },
+    { "tStartMs": 6500, "dDurationMs": 3000, "segs": [ { "utf8": "第三步，热油泼葱花" } ] }
+  ]
+}

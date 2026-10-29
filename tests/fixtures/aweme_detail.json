@@ -1,0 +1,31 @@
+{
+  "_comment": "aweme/detail 单视频回放 fixture（脱敏合成）。必须含 play_addr_lowbr（低码率优先下载用）与 cla_info.caption_infos[zh]（T3.1 字幕线 pick 依据，字段名 Url 大写 U 贴真实抓包）。",
+  "status_code": 0,
+  "aweme_detail": {
+    "aweme_id": "7430010000000000002",
+    "desc": "深夜放毒：爆浆芝士鸡排 #街头美食 #探店",
+    "aweme_type": 0,
+    "create_time": 1760913600,
+    "video": {
+      "duration": 62000,
+      "play_addr": {
+        "uri": "v0300fg10000_fixture",
+        "url_list": ["https://www.douyin.com/aweme/v1/play/?video_id=v0300fg10000_fixture&ratio=1080p"]
+      },
+      "play_addr_lowbr": {
+        "uri": "v0300fg10000_fixture_lb",
+        "url_list": ["https://www.douyin.com/aweme/v1/play/?video_id=v0300fg10000_fixture_lb&ratio=540p"]
+      },
+      "cover": { "url_list": ["https://p3-sign.douyinpic.com/fixture/cover2.jpeg"] },
+      "cla_info": {
+        "has_image_captions": true,
+        "caption_infos": [
+          { "lang": "en", "language_code": "en", "caption_format": 1, "is_auto_caption": true, "Url": "https://www.douyin.com/aweme/v1/caption/?aweme_id=7430010000000000002&lang=en" },
+          { "lang": "zh", "language_code": "zh", "caption_format": 1, "is_auto_caption": false, "Url": "https://www.douyin.com/aweme/v1/caption/?aweme_id=7430010000000000002&lang=zh" }
+        ]
+      }
+    },
+    "statistics": { "digg_count": 18000, "comment_count": 420, "share_count": 90, "collect_count": 3600, "play_count": 500000 },
+    "author": { "sec_uid": "MS4wLjABAAAA_fixture_author" }
+  }
+}

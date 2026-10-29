@@ -1,0 +1,20 @@
+{
+  "_comment": "无字幕 detail 回放 fixture（T3.1 断言 extract_caption 返回 None → 走 ASR）。cla_info 为空对象代表'接口在但无字幕条目'的常见形态。",
+  "status_code": 0,
+  "aweme_detail": {
+    "aweme_id": "7430010000000000001",
+    "desc": "置顶：三步搞定葱油拌面 #美食教程 #拌面",
+    "aweme_type": 0,
+    "create_time": 1761000000,
+    "video": {
+      "duration": 47000,
+      "play_addr": {
+        "uri": "v0300fg10000_fixture_top",
+        "url_list": ["https://www.douyin.com/aweme/v1/play/?video_id=v0300fg10000_fixture_top&ratio=1080p"]
+      },
+      "cla_info": {}
+    },
+    "statistics": { "digg_count": 42000, "comment_count": 800, "share_count": 300, "collect_count": 9000, "play_count": 1200000 },
+    "author": { "sec_uid": "MS4wLjABAAAA_fixture_author" }
+  }
+}

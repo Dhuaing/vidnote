@@ -144,3 +144,12 @@ def parse_post_page(entry: dict) -> tuple[list[VideoMeta], bool]:
             items.append(m)
     has_more = bool(entry.get("has_more"))
     return items, has_more
+
+
+def parse_detail(aweme_detail: dict) -> VideoMeta | None:
+    """aweme/detail 响应 → 单条 VideoMeta（也接受裸 aweme dict，fresh_detail 直取后可丢入）。
+
+    纯函数；容错约定与 parse_post_page 一致：解析失败返回 None，绝不让调用方流程中断。
+    """
+    aw = (aweme_detail or {}).get("aweme_detail") or aweme_detail or {}
+    return VideoMeta.safe_from_raw(aw)
