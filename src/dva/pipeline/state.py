@@ -10,14 +10,7 @@ import logging
 import time
 from random import uniform
 
-from dva.models import Step
-
-log = logging.getLogger("dva.state")
-
-_KNOWN_STEPS = ("captions", "asr", "ocr")
-
-
-from dva.browser.aweme_detail import fresh_detail
+from dva.browser.aweme_detail import SelfHealExhausted, get_detail
 from dva.extract.asr import transcribe as asr_transcribe
 from dva.extract.captions import extract_caption_if_any
 from dva.extract.downloader import resolve_stream_urls
@@ -33,8 +26,9 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
                 video_row: dict | None = None) -> str:
     """单视频逐 step 推进，返回终态（done/empty/error/skipped）。
 
-    captions 段：fresh_detail → extract_caption_if_any → set_transcript。
-    asr 段：字幕已命中 → done 跳过；否则 read_stream(仅音频) → transcribe。
+    captions 段：get_detail（TTL 缓存）→ extract_caption_if_any → set_transcript。
+    asr 段：字幕已命中 → done 跳过；否则 read_stream(仅音频) → transcribe；
+      读流自愈链耗尽（403）→ force 强刷 detail 换新 URL 重试一次。
     ocr 段：T5 点亮，未实现时显式跳过（不标 done，重跑自然补上）。
     """
     result = "skipped"
@@ -43,11 +37,11 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
             if not repo.pending([aweme_id], Step.CAPTION):
                 result = "done"  # 幂等：已处理
                 continue
-            detail = fresh_detail(ctx, aweme_id)
-            if not detail:
-                repo.update_task(aweme_id, Step.CAPTION, "error", "detail 未拦截到")
+            try:
+                detail = get_detail(ctx, aweme_id, cfg, repo)
+            except SelfHealExhausted as exc:
+                repo.update_task(aweme_id, Step.CAPTION, "error", str(exc)[:300])
                 return "error"
-            repo.set_detail_fetched(aweme_id, int(time.time()))  # 供 T4.3 2h TTL 判断
             t = extract_caption_if_any(ctx, detail, cfg.paths.cache / "srt", aweme_id)
             if t is not None:
                 repo.set_transcript(t)
@@ -68,15 +62,29 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
             row = video_row or {}
             wav = cfg.paths.media / f"{aweme_id}.wav"
             if not wav.exists():
-                detail = fresh_detail(ctx, aweme_id)
-                lowbr, fb = resolve_stream_urls(detail or {})
+                lowbr, fb = resolve_stream_urls(
+                    get_detail(ctx, aweme_id, cfg, repo))
                 urls = [u for u in (lowbr, fb) if u]
                 if not urls:
                     repo.update_task(aweme_id, Step.ASR, "error", "无可播放地址")
                     return "error"
-                read_stream(aweme_id, urls, int(row.get("duration") or 0),
-                            cfg.paths.media, cfg, ctx=ctx,
-                            need_audio=True, need_frames=False)
+                try:
+                    read_stream(aweme_id, urls, int(row.get("duration") or 0),
+                                cfg.paths.media, cfg, ctx=ctx,
+                                need_audio=True, need_frames=False)
+                except SelfHealExhausted as exc:  # 403 自愈链（T4.3）：强刷 detail 换新 URL 重试一次
+                    if "403" not in str(exc) and "Forbidden" not in str(exc):
+                        raise
+                    log.warning("读流 403 → 强刷 detail 重试一次（aweme=%s）", aweme_id)
+                    lowbr, fb = resolve_stream_urls(
+                        get_detail(ctx, aweme_id, cfg, repo, force=True))
+                    urls = [u for u in (lowbr, fb) if u]
+                    if not urls:
+                        repo.update_task(aweme_id, Step.ASR, "error", "403 后强刷仍无地址")
+                        return "error"
+                    read_stream(aweme_id, urls, int(row.get("duration") or 0),
+                                cfg.paths.media, cfg, ctx=ctx,
+                                need_audio=True, need_frames=False)
             t = asr_transcribe(wav, str(row.get("desc") or ""), cfg)
             t.aweme_id = aweme_id
             repo.set_transcript(t)

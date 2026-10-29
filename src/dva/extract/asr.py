@@ -29,6 +29,9 @@ def get_engine(cfg):
     if _engine is not None:
         return _engine
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+    # xet 协议直连 cas-server.xethub.hf.co（不过镜像，被 401）→ 禁用回落 HTTP（走镜像）
+    os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
+    os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
     import ctranslate2
     from faster_whisper import WhisperModel
 

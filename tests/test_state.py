@@ -1,6 +1,6 @@
-"""tests/test_state.py —— T3.2：extract_one 幂等（实现文档 B.18）。
+"""tests/test_state.py —— T3.2/T4.3：extract_one 幂等 + 双通道 + 自愈（实现文档 B.18）。
 
-monkeypatch fresh_detail / fetch_caption_json → 零网络。
+monkeypatch get_detail / fetch_caption_json → 零网络。
 """
 
 import json
@@ -35,7 +35,7 @@ def test_extract_one_idempotent(repo, cfg, tmp_path, monkeypatch):
     caption = json.loads((FIX / "caption.json").read_text("utf-8"))
     calls = {"detail": 0, "fetch": 0}
 
-    def fake_detail(ctx, aid, timeout=20):
+    def fake_detail(ctx, aid, *a, **k):
         calls["detail"] += 1
         return detail
 
@@ -43,7 +43,7 @@ def test_extract_one_idempotent(repo, cfg, tmp_path, monkeypatch):
         calls["fetch"] += 1
         return caption
 
-    monkeypatch.setattr(state, "fresh_detail", fake_detail)
+    monkeypatch.setattr(state, "get_detail", fake_detail)
     monkeypatch.setattr("dva.extract.captions.fetch_caption_json", fake_fetch)
 
     r1 = state.extract_one(AID, cfg, ("captions",), repo, ctx=None)
@@ -61,7 +61,7 @@ def test_extract_one_idempotent(repo, cfg, tmp_path, monkeypatch):
 
 def test_extract_one_no_caption_is_empty(repo, cfg, monkeypatch):
     empty_detail = json.loads((FIX / "cla_info_empty.json").read_text("utf-8"))["aweme_detail"]
-    monkeypatch.setattr(state, "fresh_detail", lambda ctx, aid, timeout=20: empty_detail)
+    monkeypatch.setattr(state, "get_detail", lambda ctx, aid, *a, **k: empty_detail)
 
     aid2 = "7430010000000000001"
     repo.upsert_videos([VideoMeta.from_raw({"aweme_id": aid2})])
@@ -71,11 +71,17 @@ def test_extract_one_no_caption_is_empty(repo, cfg, monkeypatch):
 
 
 def test_extract_one_no_detail_is_error(repo, cfg, monkeypatch):
+    from dva.browser.aweme_detail import SelfHealExhausted
+
     aid3 = "7770000000000000001"
     repo.upsert_videos([VideoMeta.from_raw({"aweme_id": aid3})])  # pending 以 videos 表为基准
-    monkeypatch.setattr(state, "fresh_detail", lambda ctx, aid, timeout=20: None)
+
+    def exhausted(ctx, aid, *a, **k):
+        raise SelfHealExhausted("detail 两次未拦截到（manual 兜底）")
+
+    monkeypatch.setattr(state, "get_detail", exhausted)
     r = state.extract_one(aid3, cfg, ("captions",), repo, ctx=None)
-    assert r == "error"                              # detail 拦截不到 → error（不吞）
+    assert r == "error"                              # 自愈链耗尽 → error（不吞）
 
 
 def test_extract_one_asr_fills_after_caption_empty(repo, cfg, monkeypatch):
@@ -86,7 +92,7 @@ def test_extract_one_asr_fills_after_caption_empty(repo, cfg, monkeypatch):
     repo.upsert_videos([VideoMeta.from_raw(
         {"aweme_id": aid4, "desc": "口播测试", "duration": 98})])
     empty_detail = json.loads((FIX / "cla_info_empty.json").read_text("utf-8"))["aweme_detail"]
-    monkeypatch.setattr(state, "fresh_detail", lambda ctx, x, timeout=20: empty_detail)
+    monkeypatch.setattr(state, "get_detail", lambda ctx, aid, *a, **k: empty_detail)
     fake_t = Transcript(aweme_id=aid4, source="asr", full_text="转写结果",
                         segments=[Segment(start=0, end=1, text="转写结果")])
     monkeypatch.setattr(state, "read_stream", lambda *a, **k: None)
@@ -106,7 +112,7 @@ def test_extract_one_asr_skips_when_caption_hit(repo, cfg, monkeypatch):
     """字幕命中的视频，ASR 段直接 done（不触网不转写）。"""
     detail = json.loads((FIX / "aweme_detail.json").read_text("utf-8"))["aweme_detail"]
     caption = json.loads((FIX / "caption.json").read_text("utf-8"))
-    monkeypatch.setattr(state, "fresh_detail", lambda ctx, x, timeout=20: detail)
+    monkeypatch.setattr(state, "get_detail", lambda ctx, x, *a, **k: detail)
     monkeypatch.setattr("dva.extract.captions.fetch_caption_json", lambda ctx, url: caption)
 
     def _boom(*a, **k):  # ASR 被调用即失败
