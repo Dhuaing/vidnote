@@ -1,0 +1,248 @@
+"""tests/test_llm_probe.py —— T6.1/T6.2：能力探测三档 + chat_structured 降级 + prompts 截断 + 摘要落库。
+
+mock openai.OpenAI / LLMClient.o → 零网络、不需要 DVA_LLM_KEY。
+"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+import dva.nlp.client as client_mod
+from dva.config import load_config
+from dva.db.repo import Repo
+from dva.db.schema import connect
+from dva.models import OcrFrame, Segment, SummaryDegraded, Transcript, VideoMeta, VideoSummary
+from dva.nlp.client import (
+    LLMSDKFailed,
+    LLMClient,
+    extract_json_block,
+    probe_and_cache,
+)
+from dva.nlp.prompts import clip_transcript, ocr_residual
+from dva.nlp.summarize import summarize_video
+
+FIX = Path(__file__).parent / "fixtures"
+
+
+# ---- fakes ---------------------------------------------------------------
+
+class FakeMsg:
+    def __init__(self, content):
+        self.content = content
+        self.refusal = None
+
+
+class FakeChoice:
+    def __init__(self, content, finish="stop"):
+        self.message = FakeMsg(content)
+        self.finish_reason = finish
+
+
+class FakeResp:
+    def __init__(self, content, finish="stop"):
+        self.choices = [FakeChoice(content, finish)]
+
+
+class FakeCompletions:
+    """按序返回响应；异常也按序抛。"""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        item = self.script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class FakeOpenAI:
+    def __init__(self, script):
+        self.chat = type("C", (), {})()
+        self.chat.completions = FakeCompletions(script)
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    return load_config(root=tmp_path)
+
+
+# ---- extract_json_block --------------------------------------------------
+
+def test_extract_json_block_variants():
+    assert extract_json_block('```json\n{"a": 1}\n```') == {"a": 1}
+    assert extract_json_block('{"a": 1}') == {"a": 1}
+    assert extract_json_block('废话 {"a": 1} 废话') == {"a": 1}
+    assert extract_json_block("不是 json") is None
+    assert extract_json_block("") is None
+    assert extract_json_block(None) is None
+
+
+# ---- probe_and_cache -----------------------------------------------------
+
+def test_probe_prefers_json_schema(cfg, monkeypatch):
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr(client_mod, "time", type("T", (), {"time": staticmethod(lambda: 0)}))
+    fake = FakeOpenAI([FakeResp('{"ok": true}')])
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: fake)
+    assert probe_and_cache(cfg) == "json_schema"
+    assert json.loads((cfg.paths.cache / "llm_caps.json").read_text("utf-8"))["mode"] == "json_schema"
+
+
+def test_probe_falls_to_json_object_then_prompt(cfg, monkeypatch):
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    err = RuntimeError("response_format unsupported")
+    monkeypatch.setattr(client_mod, "time", type("T", (), {"time": staticmethod(lambda: 0)}))
+    # schema 档抛错、object 档内容不合法、prompt 档成功
+    fake = FakeOpenAI([err, FakeResp('{"ok": "yes"}'), FakeResp('{"ok": true}')])
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: fake)
+    assert probe_and_cache(cfg) == "prompt_fallback"
+
+
+def test_probe_cache_hit(cfg, monkeypatch):
+    (cfg.paths.cache).mkdir(parents=True, exist_ok=True)
+    (cfg.paths.cache / "llm_caps.json").write_text(
+        json.dumps({"mode": "json_object", "ts": 2 ** 40}), encoding="utf-8")
+
+    def _boom(**kw):  # 不应触网
+        raise AssertionError("缓存命中不应探测")
+
+    monkeypatch.setattr("openai.OpenAI", _boom)
+    assert probe_and_cache(cfg) == "json_object"
+
+
+def test_probe_all_fail_raises(cfg, monkeypatch):
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr(client_mod, "time", type("T", (), {"time": staticmethod(lambda: 0)}))
+    fake = FakeOpenAI([RuntimeError("x")] * 3)
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: fake)
+    with pytest.raises(LLMSDKFailed):
+        probe_and_cache(cfg)
+
+
+# ---- chat_structured -----------------------------------------------------
+
+def _client_with(script, mode="json_object"):
+    c = LLMClient.__new__(LLMClient)  # 跳过 __init__（不触 probe/key）
+    c.o = FakeOpenAI(script)
+    c.mode = mode
+    c.cfg = type("C", (), {"llm_model": "test-model"})()
+    return c
+
+
+def test_chat_structured_success(cfg, monkeypatch):
+    monkeypatch.setattr(client_mod, "_sleep", lambda s: None)
+    c = _client_with([FakeResp('```json\n{"theme": "AI"}\n```')])
+    data, mode = c.chat_structured([{"role": "user", "content": "x"}], None)
+    assert data == {"theme": "AI"} and mode == "json_object"
+    assert c.o.chat.completions.calls[0]["temperature"] == 0.2
+
+
+def test_chat_structured_retries_then_ok(cfg, monkeypatch):
+    monkeypatch.setattr(client_mod, "_sleep", lambda s: None)
+    c = _client_with([RuntimeError("rate limited"), RuntimeError("again"),
+                      FakeResp('{"ok": 1}')])
+    data, mode = c.chat_structured([{"role": "user", "content": "x"}], None)
+    assert data == {"ok": 1} and len(c.o.chat.completions.calls) == 3
+
+
+def test_chat_structured_exhausted_raises(cfg, monkeypatch):
+    monkeypatch.setattr(client_mod, "_sleep", lambda s: None)
+    c = _client_with([RuntimeError("x")] * 3)
+    with pytest.raises(LLMSDKFailed):
+        c.chat_structured([{"role": "user", "content": "x"}], None)
+
+
+def test_chat_structured_refused(cfg, monkeypatch):
+    monkeypatch.setattr(client_mod, "_sleep", lambda s: None)
+    c = _client_with([FakeResp("", finish="content_filter")])
+    data, mode = c.chat_structured([{"role": "user", "content": "x"}], None)
+    assert data is None and mode == "refused"      # 拒答：合法终态不重试
+
+
+# ---- prompts 截断 ----------------------------------------------------------
+
+def test_clip_transcript_keeps_head_and_tail():
+    text = "A" * 1500 + "B" * 1500
+    out = clip_transcript(text)
+    assert len(out) < len(text)
+    assert out.startswith("A") and out.endswith("B")     # 钩子与 CTA 必保
+    assert "[...中间省略" in out
+    assert clip_transcript("短文本") == "短文本"
+
+
+def test_ocr_residual_truncates():
+    ocrs = [OcrFrame(t=i * 2.0, text=f"画面文字{i:03d}" * 5, conf=0.9) for i in range(40)]
+    out = ocr_residual(ocrs)
+    assert "[...其余 10 条省略...]" in out
+    assert out.count("[t=") == 11                       # 500 字截断先于 30 条上限生效
+    assert ocr_residual([]) == ""
+    short = ocr_residual([OcrFrame(t=0.0, text="短文本", conf=0.9)])
+    assert short == "[t=0.0s] 短文本"
+
+
+# ---- summarize_video 三态 --------------------------------------------------
+
+def _meta():
+    return {"aweme_id": "a1", "desc": "标题", "hashtags": ["AI", "编程"]}
+
+
+def _transcript():
+    return {"full_text": "今天讲 AI 监督员的做法", "segments": [
+        {"start": 0, "end": 1, "text": "今天讲 AI 监督员的做法"}]}
+
+
+def test_summarize_video_structured(cfg):
+    c = _client_with([FakeResp(json.dumps({
+        "theme": "AI 编程", "content_type": "教程", "one_liner": "用监督 Agent 修正跑偏",
+        "key_points": ["监督员模式"], "entities": ["GPT"], "hook_analysis": "GPT 不稳定"}))])
+    status, obj = summarize_video(c, _meta(), _transcript(), [], cfg)
+    assert status == "structured"
+    assert isinstance(obj, VideoSummary) and obj.theme == "AI 编程"
+
+
+def test_summarize_video_refused(cfg):
+    c = _client_with([FakeResp("", finish="content_filter")])
+    status, obj = summarize_video(c, _meta(), _transcript(), [], cfg)
+    assert status == "refused" and isinstance(obj, SummaryDegraded)
+
+
+def test_summarize_video_degraded_on_garbage(cfg):
+    c = _client_with([FakeResp("模型说了一堆但没给 JSON")])
+    status, obj = summarize_video(c, _meta(), _transcript(), [], cfg)
+    assert status == "degraded" and isinstance(obj, SummaryDegraded)
+
+
+def test_run_summarize_persists_and_idempotent(cfg, monkeypatch, tmp_path):
+    """run_summarize：structured 落库 + 二次运行幂等（不再触 LLM）。"""
+    import dva.nlp.summarize as sz
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": "a1", "desc": "标题"}, sec_uid="sec-test")])
+    repo.set_transcript(Transcript(aweme_id="a1", source="asr",
+                                   full_text="今天讲 AI 监督员的做法"))
+
+    good = {"theme": "美食", "content_type": "教程", "one_liner": "葱油拌面",
+            "key_points": ["三步"], "entities": [], "hook_analysis": "三步搞定"}
+    fake_openai = FakeOpenAI([FakeResp('{"ok": true}'),   # 第 1 响应：probe 探针
+                              FakeResp(json.dumps(good))])  # 第 2 响应：真正的摘要调用
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: fake_openai)
+    monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
+    monkeypatch.setattr(sz, "_sleep", lambda s: None)
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    r1 = sz.run_summarize(cfg, "sec-test", console=silent)
+    assert r1["structured"] == 1
+    assert repo.summary_status("a1") == "structured"
+
+    r2 = sz.run_summarize(cfg, "sec-test", console=silent)  # 幂等
+    assert r2["structured"] == 1
+    # probe 用 temperature=0，摘要用 0.2 —— 以此区分
+    summarize_calls = [c for c in fake_openai.chat.completions.calls
+                       if c["temperature"] == 0.2]
+    assert len(summarize_calls) == 1                         # 第二次未触 LLM

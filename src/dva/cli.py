@@ -222,6 +222,30 @@ def extract(
     console.print(render_skeleton(stats, samples))
 
 
+@app.command()
+def summarize(
+    target: str,
+    video_limit: int = typer.Option(0, "--video-limit", help="只摘要前 N 条（0=全部有 transcript 的）"),
+    fresh_caps: bool = typer.Option(False, "--fresh-caps", help="强制重探 LLM 能力档位（忽略 7 天缓存）"),
+) -> None:
+    """逐条 LLM 摘要（T6.2）：structured/degraded/refused 三态全落库。需要 DVA_LLM_KEY。"""
+    from dva.browser.profile import resolve_target
+    from dva.config import load_config
+    from dva.nlp.client import probe_and_cache
+    from dva.nlp.summarize import run_summarize
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+    if fresh_caps:
+        probe_and_cache(cfg, force=True)
+    stats = run_summarize(cfg, sec_uid, video_limit=video_limit, console=console)
+    total = stats["structured"] + stats["degraded"] + stats["refused"]
+    console.print(
+        f"[bold]summarize 完成[/bold] structured={stats['structured']} "
+        f"degraded={stats['degraded']} refused={stats['refused']} "
+        f"无转写={stats['no_transcript']}（共 {total} 条）")
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")

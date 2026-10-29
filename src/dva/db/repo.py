@@ -164,6 +164,23 @@ class Repo:
         )
         self.conn.commit()
 
+    def get_ocr(self, aweme_id: str) -> list[OcrFrame]:
+        """读取已落库的 OCR 帧（无则空表）。"""
+        row = self.conn.execute(
+            "SELECT frames FROM ocr_frames WHERE aweme_id=?", (aweme_id,)).fetchone()
+        if not row:
+            return []
+        try:
+            return [OcrFrame.model_validate(d) for d in json.loads(row["frames"])]
+        except (ValueError, TypeError):
+            return []
+
+    def summary_status(self, aweme_id: str) -> str | None:
+        """已落库摘要的状态（structured/degraded/refused）；未摘要 None。"""
+        row = self.conn.execute(
+            "SELECT status FROM summaries WHERE aweme_id=?", (aweme_id,)).fetchone()
+        return row["status"] if row else None
+
     def save_report(self, sec_uid: str, model: str, video_total: int, report_md: str,
                     report_path: str | Path) -> None:
         self.conn.execute(
