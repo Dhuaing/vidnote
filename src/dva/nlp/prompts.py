@@ -41,9 +41,10 @@ VIDEO_SCHEMA = {
 SYS_MAP = """你是账号分析师。以下是同一博主 {n} 条视频的结构化摘要与标题。
 归纳输出 JSON 字段: theme_dist(主题分布), patterns(共性模式), tiers(分层观察), value(读者价值)。"""
 
-SYS_REDUCE = """你是账号诊断顾问。基于分批归纳结果与账号统计 JSON，输出账号级 Markdown 报告。
-大纲 7 节：账号定位 / 主题矩阵 / 爆款特征 / 发布节奏 / 互动效能 / 内容质量 / 代表作品与建议。
-硬性要求：数字只引用注入的 stats JSON，禁止估算；无数据的节写"样本不足"。"""
+SYS_REDUCE = """你是账号诊断顾问。基于分批归纳结果与账号统计 JSON，输出账号级报告。
+硬性要求：数字只引用注入的 stats JSON，禁止估算；无数据的节写"样本不足"。
+必须输出 JSON 对象（json_object 模式），结构:
+{"markdown": "完整报告正文，Markdown 格式，含 7 节大纲：账号定位/主题矩阵/爆款特征/发布节奏/互动效能/内容质量/代表作品与建议"}"""
 
 
 def clip_transcript(text: str, limit: int = _TRANSCRIPT_MAX) -> str:

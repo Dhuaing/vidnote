@@ -261,7 +261,7 @@ class Repo:
         ).fetchall()
         months = self.conn.execute(
             """
-            SELECT (v.create_time / 2592000) AS m, COUNT(*) AS n
+            SELECT strftime('%Y-%m', v.create_time, 'unixepoch') AS m, COUNT(*) AS n
             FROM videos v WHERE v.sec_uid = ? AND v.create_time > 0
             GROUP BY m ORDER BY m
             """,
@@ -288,7 +288,7 @@ class Repo:
             "theme_dist": [{"theme": r["theme"], "n": int(r["n"]),
                             "avg_digg": round(float(r["avg_digg"] or 0))} for r in themes],
             "post_hours": [{"hour": int(r["hr"]), "n": int(r["n"])} for r in hours],
-            "post_months": [{"month_index": int(r["m"]), "n": int(r["n"])} for r in months],
+            "post_months": [{"month": r["m"], "n": int(r["n"])} for r in months],
             "top20": [dict(r) for r in top],
             "avg_digg": round(float(agg["avg_digg"] or 0)),
             "max_digg": int(agg["max_digg"] or 0),
