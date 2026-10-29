@@ -246,6 +246,18 @@ def summarize(
         f"无转写={stats['no_transcript']}（共 {total} 条）")
 
 
+@app.command()
+def report(target: str) -> None:
+    """账号级 Markdown 报告（T7.1）：map-reduce + 本地统计表注入。需要 DVA_LLM_KEY。"""
+    from dva.browser.profile import resolve_target
+    from dva.config import load_config
+    from dva.nlp.report import build_report
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+    build_report(cfg, sec_uid, console=console)
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")

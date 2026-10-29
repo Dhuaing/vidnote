@@ -226,6 +226,63 @@ class Repo:
         ).fetchall()
         return {r["id"] for r in rows if r["status"] != "done"}
 
+    def stats_for_report(self, sec_uid: str) -> dict:
+        """报告注入的账号统计（B.15：数字只从这里来，禁止模型估算）。"""
+        total = self.video_count(sec_uid)
+        themes = self.conn.execute(
+            """
+            SELECT s.theme AS theme, COUNT(*) AS n, AVG(v.digg_count) AS avg_digg
+            FROM summaries s JOIN videos v ON v.aweme_id = s.aweme_id
+            WHERE v.sec_uid = ? AND s.status = 'structured'
+            GROUP BY s.theme ORDER BY n DESC
+            """,
+            (sec_uid,),
+        ).fetchall()
+        hours = self.conn.execute(
+            """
+            SELECT (v.create_time / 3600) % 24 AS hr, COUNT(*) AS n
+            FROM videos v WHERE v.sec_uid = ? AND v.create_time > 0
+            GROUP BY hr ORDER BY n DESC LIMIT 5
+            """,
+            (sec_uid,),
+        ).fetchall()
+        months = self.conn.execute(
+            """
+            SELECT (v.create_time / 2592000) AS m, COUNT(*) AS n
+            FROM videos v WHERE v.sec_uid = ? AND v.create_time > 0
+            GROUP BY m ORDER BY m
+            """,
+            (sec_uid,),
+        ).fetchall()
+        top = self.conn.execute(
+            """
+            SELECT aweme_id, desc, digg_count, comment_count, share_count, collect_count
+            FROM videos WHERE sec_uid = ? ORDER BY digg_count DESC LIMIT 20
+            """,
+            (sec_uid,),
+        ).fetchall()
+        agg = self.conn.execute(
+            """
+            SELECT AVG(digg_count) AS avg_digg, MAX(digg_count) AS max_digg,
+                   AVG(duration) AS avg_duration, SUM(play_count) AS total_play
+            FROM videos WHERE sec_uid = ?
+            """,
+            (sec_uid,),
+        ).fetchone()
+        return {
+            "video_total": total,
+            "summary_total": len(themes),
+            "theme_dist": [{"theme": r["theme"], "n": int(r["n"]),
+                            "avg_digg": round(float(r["avg_digg"] or 0))} for r in themes],
+            "post_hours": [{"hour": int(r["hr"]), "n": int(r["n"])} for r in hours],
+            "post_months": [{"month_index": int(r["m"]), "n": int(r["n"])} for r in months],
+            "top20": [dict(r) for r in top],
+            "avg_digg": round(float(agg["avg_digg"] or 0)),
+            "max_digg": int(agg["max_digg"] or 0),
+            "avg_duration": round(float(agg["avg_duration"] or 0)),
+            "total_play": int(agg["total_play"] or 0),
+        }
+
     def status_stats(self, sec_uid: str) -> dict[str, dict[str, int]]:
         """status 命令用：各工序 计数-by-status。"""
         rows = self.conn.execute(
