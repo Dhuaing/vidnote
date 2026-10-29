@@ -108,6 +108,15 @@ def test_summarize_requires_key(client, monkeypatch):
     assert r.status_code == 400
 
 
+def test_index_html_served(client):
+    """GET / → index.html（静态挂载在 /api 之后，不抢路由）。"""
+    c, cfg, repo = client
+    r = c.get("/")
+    assert r.status_code == 200
+    assert "博主视频分析" in r.text
+    assert r.headers["content-type"].startswith("text/html")
+
+
 def test_query_endpoints(client):
     c, cfg, repo = client
     repo.set_transcript(Transcript(aweme_id="a1", source="asr", full_text="文本"))

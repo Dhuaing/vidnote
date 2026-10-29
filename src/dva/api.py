@@ -18,6 +18,8 @@ from typing import Any
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
+from dva.static import STATIC_DIR
+
 log = logging.getLogger("dva.api")
 
 _job_seq = itertools.count(1)
@@ -209,8 +211,16 @@ def create_app(cfg=None) -> FastAPI:
         from dva.db.repo import open_repo
 
         _conn, repo = open_repo(_cfg().paths.db)
+        n_sum = repo.conn.execute(
+            """
+            SELECT COUNT(*) FROM summaries s JOIN videos v ON v.aweme_id = s.aweme_id
+            WHERE v.sec_uid = ?
+            """,
+            (sec_uid,),
+        ).fetchone()[0]
         return {"steps": repo.status_stats(sec_uid),
-                "video_total": repo.video_count(sec_uid)}
+                "video_total": repo.video_count(sec_uid),
+                "summary_total": n_sum}
 
     @app.get("/api/bloggers/{sec_uid}/videos")
     def blogger_videos(sec_uid: str, limit: int = 50, offset: int = 0):
@@ -252,6 +262,10 @@ def create_app(cfg=None) -> FastAPI:
 
         return usage_summary(_cfg())
 
+    from fastapi.staticfiles import StaticFiles
+
+    app.mount("/", StaticFiles(directory=str(STATIC_DIR), html=True),
+              name="ui")  # 必须最后挂——/api 路由优先匹配
     return app
 
 

@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dva · 博主视频分析</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
+<script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
+<style>
+  /* ---- 设计令牌：间距 4px 阶 / 半径两档 / 语义色 ---- */
+  :root {
+    --bg: #f6f7f9; --surface: #ffffff; --border: #e4e7ec;
+    --text: #111827; --text-2: #6b7280; --text-3: #9ca3af;
+    --accent: #e1304c; --accent-hover: #c21f3a;
+    --ok: #067647; --ok-bg: #ecfdf3; --run: #175cd3; --run-bg: #eff4ff;
+    --warn: #b54708; --err: #b42318; --err-bg: #fef3f2;
+    --r-card: 10px; --r-ctl: 8px; --r-badge: 5px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  }
+  /* ---- 头部 ---- */
+  header {
+    display: flex; align-items: baseline; gap: .75rem;
+    padding: 1rem 1.5rem; background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  header h1 { margin: 0; font-size: 1.125rem; letter-spacing: .02em; }
+  header h1 b { color: var(--accent); }
+  header .sub { color: var(--text-2); font-size: .8125rem; }
+  header .conn { margin-left: auto; font-size: .75rem; color: var(--text-3); }
+  header .conn::before { content: "●"; color: var(--ok); margin-right: .3rem; }
+  header .conn.down::before { color: var(--err); }
+  main { max-width: 1080px; margin: 0 auto; padding: 1.5rem; display: grid; gap: 1rem; }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-card); padding: 1.25rem; }
+  .card h2 { margin: 0 0 .75rem; font-size: .9375rem; }
+  /* ---- 博主输入行 ---- */
+  .blogger { display: flex; gap: .5rem; }
+  .blogger input {
+    flex: 1; min-width: 0; padding: .5rem .75rem; font: inherit;
+    border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--bg);
+  }
+  .blogger input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .who { margin-top: .5rem; font-size: .8125rem; color: var(--text-2); display: none; }
+  .who b { color: var(--text); }
+  /* ---- 按钮 ---- */
+  button {
+    font: inherit; padding: .5rem 1rem; border-radius: var(--r-ctl); cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+  }
+  button:hover:not(:disabled) { border-color: var(--text-3); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-top: .75rem; }
+  .actions label { margin-left: auto; font-size: .8125rem; color: var(--text-2); display: flex; gap: .35rem; align-items: center; }
+  /* ---- 进度卡 ---- */
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .75rem; }
+  .step { border: 1px solid var(--border); border-radius: var(--r-ctl); padding: .75rem; }
+  .step .label { font-size: .8125rem; color: var(--text-2); display: flex; justify-content: space-between; }
+  .step .num { font-size: 1.375rem; font-weight: 600; margin: .125rem 0; font-variant-numeric: tabular-nums; }
+  .bar { height: 4px; border-radius: 2px; background: var(--border); overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .6s ease; }
+  .step.complete .bar i { background: var(--ok); }
+  /* ---- Tabs ---- */
+  .tabs { display: flex; gap: .25rem; border-bottom: 1px solid var(--border); }
+  .tabs [role="tab"] {
+    border: none; background: none; padding: .5rem .875rem; border-bottom: 2px solid transparent;
+    color: var(--text-2); border-radius: 0;
+  }
+  .tabs [role="tab"][aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  /* ---- 表格 ---- */
+  table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+  th { text-align: left; color: var(--text-2); font-weight: 500; padding: .5rem .75rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  td { padding: .625rem .75rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr:last-child td { border-bottom: none; }
+  td.title-cell { max-width: 420px; }
+  td .desc { display: block; }
+  td .tags { color: var(--text-3); font-size: .75rem; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  /* ---- 徽章（状态带文字，不单靠颜色） ---- */
+  .badge { display: inline-block; padding: .05rem .5rem; border-radius: var(--r-badge); font-size: .75rem; }
+  .badge.ok   { color: var(--ok);  background: var(--ok-bg); }
+  .badge.run  { color: var(--run); background: var(--run-bg); }
+  .badge.warn { color: var(--warn); background: #fffaeb; }
+  .badge.err  { color: var(--err); background: var(--err-bg); }
+  .badge.plain{ color: var(--text-2); background: var(--bg); }
+  /* ---- 任务日志（终端风） ---- */
+  .log {
+    margin: 0; padding: .75rem 1rem; background: #0f172a; color: #cbd5e1;
+    border-radius: var(--r-ctl); font: 12px/1.7 Consolas, "Courier New", monospace;
+    max-height: 260px; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+  }
+  .log .ln-err { color: #fca5a5; }
+  /* ---- 报告正文 ---- */
+  .prose { max-width: 760px; }
+  .prose h1 { font-size: 1.375rem; } .prose h2 { font-size: 1.125rem; margin: 1.5rem 0 .5rem; }
+  .prose table { border: 1px solid var(--border); border-radius: var(--r-ctl); }
+  .prose td, .prose th { padding: .4rem .6rem; }
+  .prose code { background: var(--bg); padding: .05rem .35rem; border-radius: 4px; font-size: .85em; }
+  /* ---- 空态 / 提示条 ---- */
+  .empty { text-align: center; padding: 2.5rem 1rem; color: var(--text-2); font-size: .875rem; }
+  .toast {
+    position: fixed; left: 50%; bottom: 1.5rem; transform: translateX(-50%);
+    padding: .625rem 1rem; border-radius: var(--r-ctl); font-size: .875rem;
+    background: #111827; color: #fff; box-shadow: 0 4px 12px rgb(0 0 0 / .15);
+    display: none; max-width: 90vw;
+  }
+  .toast.err { background: var(--err); }
+  .toast.show { display: block; }
+  footer { text-align: center; color: var(--text-3); font-size: .75rem; padding: 1rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1><b>dva</b> · 博主视频分析</h1>
+  <span class="sub">采集 → 转写 → 摘要 → 报告</span>
+  <span class="conn" id="conn">已连接</span>
+</header>
+
+<main>
+  <!-- 博主 -->
+  <section class="card" aria-labelledby="h-blogger">
+    <h2 id="h-blogger">博主</h2>
+    <div class="blogger">
+      <label for="target" class="sr-only" style="position:absolute;left:-9999px">博主主页链接或 sec_uid</label>
+      <input id="target" placeholder="粘贴抖音博主主页链接或 sec_uid" autocomplete="off">
+      <button class="primary" id="btn-analyze">分析此博主</button>
+    </div>
+    <p class="who" id="who"></p>
+    <div class="actions">
+      <button id="btn-discover" disabled>① 采集列表</button>
+      <button id="btn-extract" disabled>② 提取内容</button>
+      <button id="btn-summarize" disabled>③ 摘要</button>
+      <button id="btn-report" disabled>④ 报告</button>
+      <label><input type="checkbox" id="parallel"> 并行流水线</label>
+    </div>
+  </section>
+
+  <!-- 进度 -->
+  <section class="card" aria-labelledby="h-progress">
+    <h2 id="h-progress">进度</h2>
+    <div class="steps" id="steps">
+      <div class="step" data-step="discover"><div class="label"><span>采集</span><span class="frac">-</span></div><div class="num">–</div><div class="bar"><i></i></div></div>
+      <div class="step" data-step="asr"><div class="label"><span>字幕+语音转写</span><span class="frac">-</span></div><div class="num">–</div><div class="bar"><i></i></div></div>
+      <div class="step" data-step="ocr"><div class="label"><span>画面 OCR</span><span class="frac">-</span></div><div class="num">–</div><div class="bar"><i></i></div></div>
+      <div class="step" data-step="summary"><div class="label"><span>LLM 摘要</span><span class="frac">-</span></div><div class="num">–</div><div class="bar"><i></i></div></div>
+    </div>
+  </section>
+
+  <!-- Tabs -->
+  <section class="card">
+    <div class="tabs" role="tablist" aria-label="数据视图">
+      <button role="tab" aria-selected="true" data-panel="p-videos" id="tab-videos">视频列表</button>
+      <button role="tab" aria-selected="false" data-panel="p-report" id="tab-report">账号报告</button>
+      <button role="tab" aria-selected="false" data-panel="p-usage" id="tab-usage">用量</button>
+      <button role="tab" aria-selected="false" data-panel="p-log" id="tab-log">任务日志</button>
+    </div>
+
+    <div class="panel active" id="p-videos" role="tabpanel" aria-labelledby="tab-videos">
+      <div id="videos-body" class="empty">粘贴博主链接开始分析后，这里显示视频列表</div>
+    </div>
+
+    <div class="panel" id="p-report" role="tabpanel" aria-labelledby="tab-report">
+      <div id="report-body" class="empty">尚未生成报告</div>
+    </div>
+
+    <div class="panel" id="p-usage" role="tabpanel" aria-labelledby="tab-usage">
+      <div id="usage-body" class="empty">跑过摘要/报告后这里显示 token 与成本</div>
+    </div>
+
+    <div class="panel" id="p-log" role="tabpanel" aria-labelledby="tab-log">
+      <pre class="log" id="log" aria-live="polite">等待任务…</pre>
+    </div>
+  </section>
+</main>
+<footer>dva v0.1.0 · 仅供个人学习研究 · <a href="/docs" style="color:inherit">API 文档</a></footer>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const state = { secUid: null, nickname: "", jobId: null, pollTimer: null, jobTimer: null, tab: "p-videos" };
+
+/* ---- 基础 ---- */
+function esc(s) { const d = document.createElement("div"); d.textContent = s ?? ""; return d.innerHTML; }
+let toastT;
+function toast(msg, isErr = false) {
+  const t = $("toast"); t.textContent = msg; t.classList.toggle("err", isErr); t.classList.add("show");
+  clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove("show"), 4000);
+}
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  if (!r.ok) {
+    let msg = `HTTP ${r.status}`;
+    try { msg = (await r.json()).detail || msg; } catch (_) {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+/* ---- Tabs（键盘可导航） ---- */
+document.querySelectorAll(".tabs [role=tab]").forEach(tab => {
+  tab.addEventListener("click", () => selectTab(tab));
+  tab.addEventListener("keydown", e => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    const tabs = [...document.querySelectorAll(".tabs [role=tab]")];
+    const i = (tabs.indexOf(tab) + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length;
+    tabs[i].focus(); selectTab(tabs[i]);
+  });
+});
+function selectTab(tab) {
+  document.querySelectorAll(".tabs [role=tab]").forEach(t =>
+    t.setAttribute("aria-selected", t === tab ? "true" : "false"));
+  document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === tab.dataset.panel));
+  if (tab.dataset.panel === "p-report") loadReport();
+  if (tab.dataset.panel === "p-usage") loadUsage();
+}
+
+/* ---- 博主分析入口 ---- */
+$("btn-analyze").addEventListener("click", async () => {
+  const target = $("target").value.trim();
+  if (!target) return toast("先粘贴博主主页链接或 sec_uid", true);
+  setBusy(true);
+  try {
+    const r = await api("/api/bloggers", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target }) });
+    state.jobId = r.job_id; watchJob(r.sec_uid);
+    toast("采集任务已启动");
+  } catch (e) { toast(e.message, true); }
+  setBusy(false);
+});
+
+/* ---- 四个动作按钮 ---- */
+$("btn-discover").addEventListener("click", () => runJob("/api/bloggers", { target: state.secUid || $("target").value.trim() }));
+$("btn-extract").addEventListener("click", () => runJob("/api/extract", {
+  target: state.secUid, steps: "captions,asr,ocr", parallel: $("parallel").checked }));
+$("btn-summarize").addEventListener("click", () => runJob("/api/summarize", { target: state.secUid }));
+$("btn-report").addEventListener("click", () => runJob("/api/report", { target: state.secUid }));
+
+async function runJob(url, body) {
+  if (!body.target) return toast("先粘贴博主链接", true);
+  setBusy(true);
+  try {
+    const r = await api(url, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    state.jobId = r.job_id;
+    if (r.sec_uid) applyBlogger(r.sec_uid, state.nickname);
+    watchJob(r.sec_uid);
+    toast(`任务 ${r.job_id} 已启动`);
+  } catch (e) { toast(e.message, true); }
+  setBusy(false);
+}
+
+function setBusy(busy) {
+  ["btn-analyze", "btn-discover", "btn-extract", "btn-summarize", "btn-report"]
+    .forEach(id => $(id).disabled = busy);
+}
+
+/* ---- job 轮询：日志行 + 完成刷新 ---- */
+function watchJob(secUid) {
+  if (secUid) applyBlogger(secUid, state.nickname);
+  clearInterval(state.jobTimer);
+  selectTab(document.getElementById("tab-log"));
+  state.jobTimer = setInterval(async () => {
+    try {
+      const s = await api(`/api/jobs/${state.jobId}`);
+      $("log").textContent = s.lines.join("\n") || "任务运行中…";
+      $("log").scrollTop = $("log").scrollHeight;
+      if (s.status !== "running") {
+        clearInterval(state.jobTimer);
+        if (s.status === "error") toast(`任务失败：${s.error}`, true);
+        else toast("任务完成");
+        refresh(); setBusy(false);
+      }
+    } catch (e) { clearInterval(state.jobTimer); toast(e.message, true); setBusy(false); }
+  }, 1500);
+}
+
+/* ---- 进度轮询（2.5s）---- */
+async function refresh() {
+  if (!state.secUid) return;
+  try {
+    const st = await api(`/api/bloggers/${state.secUid}/status`);
+    renderSteps(st);
+    loadVideos();
+  } catch (e) { $("conn").classList.add("down"); $("conn").textContent = "连接断开"; }
+}
+function renderSteps(st) {
+  const total = st.video_total || 0;
+  if (!total) return;
+  const ss = st.steps || {};
+  const done = k => (ss[k] || {}).done || 0;
+  const sum = k => Object.values(ss[k] || {}).reduce((a, b) => a + b, 0);
+  const cards = [
+    ["discover", "采集", total, total],                 // 已在库中 = 采集完成
+    ["asr", "字幕+转写", sum("caption") + done("asr"), total],  // 字幕命中或转写 done 都算有内容
+    ["ocr", "画面 OCR", done("ocr"), total],
+    ["summary", "LLM 摘要", st.summary_total || 0, total],
+  ];
+  cards.forEach(([key, label, n, den]) => {
+    const el = document.querySelector(`.step[data-step="${key}"]`);
+    if (!el || !total) return;
+    const pct = Math.min(100, Math.round(n / den * 100));
+    el.querySelector(".num").textContent = `${n}/${den}`;
+    el.querySelector(".frac").textContent = `${pct}%`;
+    el.querySelector(".bar i").style.width = pct + "%";
+    el.classList.toggle("complete", pct >= 100);
+  });
+}
+
+/* ---- 视频表 ---- */
+async function loadVideos() {
+  try {
+    const vids = await api(`/api/bloggers/${state.secUid}/videos?limit=50`);
+    const B = { structured: ["ok", "已摘要"], degraded: ["warn", "降级"], refused: ["err", "拒答"] };
+    $("videos-body").innerHTML = vids.length ? `<table>
+      <thead><tr><th>#</th><th>标题</th><th>主题</th><th class="num">赞</th><th>摘要</th></tr></thead>
+      <tbody>${vids.map((v, i) => `<tr>
+        <td class="num">${i + 1}</td>
+        <td class="title-cell"><span class="desc">${esc(v.desc) || "(无标题)"}</span>${v.aweme_type === 68 ? '<span class="tags">图集</span>' : ""}</td>
+        <td>${v.theme ? `<span class="badge plain">${esc(v.theme)}</span>` : "–"}</td>
+        <td class="num">${v.digg_count ?? 0}</td>
+        <td>${v.summary_status
+          ? `<span class="badge ${(B[v.summary_status] || ["plain", v.summary_status])[0]}">${(B[v.summary_status] || ["", v.summary_status])[1]}</span>`
+          : '<span class="badge plain">未摘要</span>'}</td>
+      </tr>`).join("")}</tbody></table>`
+      : '<div class="empty">该博主还没有视频数据——先「采集列表」</div>';
+  } catch (e) { /* 静默：下一轮轮询重试 */ }
+}
+
+/* ---- 报告 ---- */
+async function loadReport() {
+  try {
+    const r = await api(`/api/bloggers/${state.secUid}/report`);
+    $("report-body").innerHTML = window.marked
+      ? `<div class="prose">${marked.parse(r.markdown)}</div>`
+      : `<pre class="log">${esc(r.markdown)}</pre>`;
+  } catch (e) { $("report-body").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+/* ---- 用量 ---- */
+async function loadUsage() {
+  try {
+    const u = await api("/api/usage");
+    $("usage-body").innerHTML = u.rows.length ? `<table>
+      <thead><tr><th>模型</th><th>用途</th><th class="num">次数</th><th class="num">输入 tok</th><th class="num">输出 tok</th><th class="num">成本(估)</th></tr></thead>
+      <tbody>${u.rows.map(r => `<tr><td>${esc(r.model)}</td><td>${esc(r.purpose)}</td>
+        <td class="num">${r.calls}</td><td class="num">${r.prompt_tokens}</td>
+        <td class="num">${r.completion_tokens}</td><td class="num">¥${r.cost_yuan}</td></tr>`).join("")}
+      <tr><td colspan="5"><b>合计</b></td><td class="num"><b>¥${u.total_cost_yuan}</b></td></tr>
+      </tbody></table>` : '<div class="empty">暂无用量记录</div>';
+  } catch (e) { $("usage-body").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+}
+
+/* ---- 博主信息展示 ---- */
+function applyBlogger(secUid, nickname) {
+  state.secUid = secUid;
+  $("btn-discover").disabled = false;
+  ["btn-extract", "btn-summarize", "btn-report"].forEach(id => $(id).disabled = false);
+  $("who").style.display = "block";
+  $("who").innerHTML = `当前：<b class="name">${esc(nickname) || secUid.slice(0, 18) + "…"}</b> · <span style="color:var(--text-3)">${esc(secUid)}</span>`;
+}
+
+/* ---- 启动：轮询节奏 ---- */
+setInterval(refresh, 2500);
+refresh();
+</script>
+</body>
+</html>
