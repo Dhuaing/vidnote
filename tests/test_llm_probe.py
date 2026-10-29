@@ -125,11 +125,11 @@ def test_probe_all_fail_raises(cfg, monkeypatch):
 
 # ---- chat_structured -----------------------------------------------------
 
-def _client_with(script, mode="json_object"):
+def _client_with(script, mode="json_object", cfg=None):
     c = LLMClient.__new__(LLMClient)  # 跳过 __init__（不触 probe/key）
     c.o = FakeOpenAI(script)
     c.mode = mode
-    c.cfg = type("C", (), {"llm_model": "test-model"})()
+    c.cfg = cfg or type("C", (), {"llm_model": "test-model"})()
     return c
 
 
@@ -246,6 +246,44 @@ def test_run_summarize_persists_and_idempotent(cfg, monkeypatch, tmp_path):
     summarize_calls = [c for c in fake_openai.chat.completions.calls
                        if c["temperature"] == 0.2]
     assert len(summarize_calls) == 1                         # 第二次未触 LLM
+
+
+# ---- 用量记账（P9/P13）-----------------------------------------------------
+
+class _Usage:
+    def __init__(self, p, c):
+        self.prompt_tokens = p
+        self.completion_tokens = c
+
+
+def test_usage_recorded_and_summarized(cfg, monkeypatch):
+    """成功调用记账 JSONL；usage_summary 聚合 + 成本估算。"""
+    from dva.nlp import client as cl
+
+    resp = FakeResp('{"theme": "x"}')
+    resp.usage = _Usage(100, 50)
+    c = _client_with([resp], cfg=cfg)
+    data, mode = c.chat_structured([{"role": "user", "content": "x"}], None)
+    assert data == {"theme": "x"}
+
+    path = cfg.paths.cache / "llm_usage.jsonl"
+    assert path.exists()
+    row = json.loads(path.read_text("utf-8").splitlines()[0])
+    assert row["prompt_tokens"] == 100 and row["completion_tokens"] == 50
+    assert row["purpose"] == "video"          # 默认用途标记
+
+    s = cl.usage_summary(cfg)
+    assert s["total_calls"] == 1 and s["total_prompt"] == 100
+    # 100/1e6*2 + 50/1e6*8 = 0.0006
+    assert s["total_cost_yuan"] == 0.0006
+
+
+def test_usage_missing_usage_no_crash(cfg):
+    """兼容端不回 usage 字段 → 跳过记账不崩。"""
+    c = _client_with([FakeResp('{"ok": 1}')])   # FakeResp 无 usage 属性
+    data, mode = c.chat_structured([{"role": "user", "content": "x"}], None)
+    assert data == {"ok": 1}
+    assert not (cfg.paths.cache / "llm_usage.jsonl").exists()
 
 
 def test_retry_errors_resets(tmp_path):

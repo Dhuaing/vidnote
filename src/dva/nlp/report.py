@@ -36,7 +36,7 @@ def build_report(cfg, sec_uid: str, console=None) -> Path:
         data, mode = client.chat_structured(
             [{"role": "system", "content": SYS_MAP.format(n=len(chunk))},
              {"role": "user", "content": json.dumps(chunk, ensure_ascii=False)}],
-            None, model=cfg.llm_model_report)
+            None, model=cfg.llm_model_report, purpose="map")
         maps.append(data or {"batch": i, "raw": "（本批归纳降级）"})
 
     # reduce：7 节大纲，数字只引 stats
@@ -44,7 +44,7 @@ def build_report(cfg, sec_uid: str, console=None) -> Path:
         [{"role": "system", "content": SYS_REDUCE},
          {"role": "user", "content": json.dumps(
              {"batches": maps, "stats": stats}, ensure_ascii=False)}],
-        None, model=cfg.llm_model_report)
+        None, model=cfg.llm_model_report, purpose="reduce")
     if not data or not data.get("markdown"):
         log.warning("reduce 降级（mode=%s）——报告为骨架+统计表", mode)
         markdown = "## 报告生成降级\n\n（模型未返回可用 markdown，以下为本地统计）"

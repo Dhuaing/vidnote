@@ -255,6 +255,25 @@ def summarize(
 
 
 @app.command()
+def usage() -> None:
+    """LLM 用量记账（P9/P13）：token 汇总 + 成本估算（读 data/cache/llm_usage.jsonl）。"""
+    from dva.config import load_config
+    from dva.nlp.client import usage_summary
+
+    s = usage_summary(load_config())
+    if not s["rows"]:
+        console.print("[yellow]暂无用量记录（跑过 summarize/report 后会有）[/yellow]")
+        return
+    for r in s["rows"]:
+        console.print(f"  {r['model']} / {r['purpose']}: {r['calls']} 次 "
+                      f"in={r['prompt_tokens']} out={r['completion_tokens']} "
+                      f"≈¥{r['cost_yuan']}")
+    console.print(f"[bold]合计 {s['total_calls']} 次 / "
+                  f"in={s['total_prompt']} out={s['total_completion']} tokens / "
+                  f"估算 ≈¥{s['total_cost_yuan']}[/bold]")
+
+
+@app.command()
 def report(target: str) -> None:
     """账号级 Markdown 报告（T7.1）：map-reduce + 本地统计表注入。需要 DVA_LLM_KEY。"""
     from dva.browser.profile import resolve_target

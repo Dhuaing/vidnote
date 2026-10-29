@@ -83,6 +83,7 @@ def probe_and_cache(cfg, force: bool = False) -> str:
                 messages=[{"role": "user", "content": '返回 {"ok": true} 的 JSON'}],
                 **kwargs)
             data = extract_json_block(resp.choices[0].message.content)
+            _record_usage(cfg, cfg.llm_model, getattr(resp, "usage", None), "probe")
             if data and data.get("ok") is True:
                 cfg.paths.cache.mkdir(parents=True, exist_ok=True)
                 cache.write_text(json.dumps({"mode": mode, "ts": int(time.time())}),
@@ -105,8 +106,11 @@ class LLMClient:
         self.mode = mode or probe_and_cache(cfg)
 
     def chat_structured(self, msgs: list[dict], schema: dict | None,
-                        model: str | None = None) -> tuple[dict | None, str]:
-        """消息 + JSON schema → (data, mode)。限流重试 3 次；拒答 (None,"refused")。"""
+                        model: str | None = None, purpose: str = "video") -> tuple[dict | None, str]:
+        """消息 + JSON schema → (data, mode)。限流重试 3 次；拒答 (None,"refused")。
+
+        purpose：用途标记（probe/video/map/reduce），随 usage 记账（P9/P13）。
+        """
         model = model or self.cfg.llm_model
         for attempt in range(3):
             try:
@@ -118,6 +122,7 @@ class LLMClient:
                     kwargs["response_format"] = {"type": "json_object"}
                 resp = self.o.chat.completions.create(
                     model=model, messages=msgs, temperature=0.2, **kwargs)
+                _record_usage(self.cfg, model, getattr(resp, "usage", None), purpose)
                 choice = resp.choices[0]
                 content = choice.message.content
                 finish = getattr(choice, "finish_reason", None) or ""
@@ -130,3 +135,53 @@ class LLMClient:
                 log.warning("chat 失败（第 %d 次）: %s", attempt + 1, str(exc)[:150])
                 _sleep(2 ** attempt * 5)
         raise LLMSDKFailed("重试 3 次耗尽")
+
+
+def _record_usage(cfg, model: str, usage, purpose: str) -> None:
+    """P9/P13 用量记账：逐调用追加 data/cache/llm_usage.jsonl。
+
+    只记 token（价格会变，成本换算放读取侧）；usage 缺失（部分兼容端）跳过不记账。
+    """
+    if usage is None or not getattr(usage, "prompt_tokens", None):
+        return
+    row = {"ts": int(time.time()), "model": model, "purpose": purpose,
+           "prompt_tokens": int(usage.prompt_tokens),
+           "completion_tokens": int(usage.completion_tokens or 0)}
+    try:
+        cfg.paths.cache.mkdir(parents=True, exist_ok=True)
+        with (cfg.paths.cache / "llm_usage.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        log.warning("usage 记账写盘失败（不影响主流程）")
+
+
+def usage_summary(cfg) -> dict:
+    """聚合 llm_usage.jsonl → 按 (model, purpose) 汇总 token；估算成本（¥）。
+
+    价格默认 DeepSeek deepseek-chat（输入 ¥2/M、输出 ¥8/M，缓存命中更便宜——
+    这里按无缓存保守估算），可在 data/config.toml [llm] price_in/price_out 覆盖。
+    """
+    path = cfg.paths.cache / "llm_usage.jsonl"
+    agg: dict[tuple[str, str], dict[str, int]] = {}
+    if path.exists():
+        for line in path.read_text("utf-8").splitlines():
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            k = (r.get("model") or "?", r.get("purpose") or "?")
+            a = agg.setdefault(k, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0})
+            a["calls"] += 1
+            a["prompt_tokens"] += int(r.get("prompt_tokens") or 0)
+            a["completion_tokens"] += int(r.get("completion_tokens") or 0)
+    price_in = getattr(cfg, "llm_price_in", 2.0)   # ¥ / M input tokens
+    price_out = getattr(cfg, "llm_price_out", 8.0)  # ¥ / M output tokens
+    rows = []
+    for (model, purpose), a in sorted(agg.items()):
+        cost = a["prompt_tokens"] / 1e6 * price_in + a["completion_tokens"] / 1e6 * price_out
+        rows.append({"model": model, "purpose": purpose, **a, "cost_yuan": round(cost, 4)})
+    return {"rows": rows,
+            "total_calls": sum(a["calls"] for a in agg.values()),
+            "total_prompt": sum(a["prompt_tokens"] for a in agg.values()),
+            "total_completion": sum(a["completion_tokens"] for a in agg.values()),
+            "total_cost_yuan": round(sum(r["cost_yuan"] for r in rows), 4)}
