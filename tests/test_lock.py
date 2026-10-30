@@ -30,6 +30,16 @@ def test_stale_lock_taken_over(tmp_path, monkeypatch):
     assert json.loads(p.read_text("utf-8"))["pid"] != 999999
 
 
+def test_dead_pid_lock_is_stale(tmp_path):
+    """记录 PID 已死的锁 = 陈旧：held() 为 False，acquire 直接接管（Windows 死进程实测回归）。"""
+    lk = SingleInstanceLock(tmp_path / ".dva.lock")
+    lk.path.write_text(json.dumps({"pid": 0, "ts": int(time.time())}), "utf-8")
+    assert not lk.held()
+    assert lk.acquire()                       # 死 PID 锁被接管
+    assert lk.held()
+    lk.release()
+
+
 def test_corrupt_lock_treated_stale(tmp_path):
     p = tmp_path / ".dva.lock"
     p.write_text("不是json", encoding="utf-8")

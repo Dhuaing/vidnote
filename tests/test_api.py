@@ -1,6 +1,7 @@
 """tests/test_api.py —— T9.1 FastAPI 层：job 生命周期 + 查询端点（全 mock）。"""
 
 import json
+import os
 import time
 
 import pytest
@@ -94,8 +95,9 @@ def test_extract_parallel_flag_routes(client, monkeypatch, tmp_path):
 
 def test_extract_conflict_when_locked(client, monkeypatch, tmp_path):
     c, cfg, repo = client
+    # pid 用当前存活进程（pid=1 之类死号会被死-PID 陈旧判定接管，测不到 409）
     (tmp_path / ".dva.lock").write_text(
-        json.dumps({"pid": 1, "ts": int(time.time())}), encoding="utf-8")
+        json.dumps({"pid": os.getpid(), "ts": int(time.time())}), encoding="utf-8")
     monkeypatch.setattr("dva.browser.profile.resolve_target", lambda t: "sec-test")
     r = c.post("/api/extract", json={"target": "x"})
     assert r.status_code == 409

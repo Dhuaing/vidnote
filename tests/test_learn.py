@@ -1,0 +1,168 @@
+"""tests/test_learn.py —— dva learn：转写→手册合成全链路（mock LLM）+ 落库。"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from dva.config import load_config
+from dva.db.repo import Repo
+from dva.db.schema import connect
+from dva.models import Transcript, VideoMeta
+
+MAP_JSON = {"markdown": "A 设计经验：单表 CRUD 起步 (V1)"}
+HALF_TXT = "半程合并材料。" * 60          # ≥200 字（_merge 短输出保护）
+FINAL_MD = ("# 《AI 编程一线实战手册》\n\n第一章 AI 编程怎么设计\n\n"
+            "先拿到真实表结构，用任意能连数据库的语言写接口做增删改查；"
+            "先跑通单表 CRUD，再逐表串联成业务闭环。保留全部数字与来源。\n\n" * 4)
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    return load_config(root=tmp_path)
+
+
+class FakeMsg:
+    def __init__(self, content):
+        self.content = content
+
+
+class FakeChoice:
+    def __init__(self, content, finish="stop"):
+        self.message = FakeMsg(content)
+        self.finish_reason = finish
+
+
+class FakeResp:
+    def __init__(self, content, finish="stop"):
+        self.choices = [FakeChoice(content, finish)]
+
+
+class FakeCompletions:
+    """按请求内容路由：map 提取 → JSON；半程合并 → JSON；终稿/续写 → 纯文本。"""
+
+    def __init__(self, final_finish="stop", final_md=None):
+        self.calls = []
+        self.final_finish = final_finish
+        self.final_md = final_md or FINAL_MD
+
+    def create(self, **kw):
+        self.calls.append(kw)
+        text = kw["messages"][0]["content"]
+        if "提取三类材料" in text:
+            return FakeResp(json.dumps(MAP_JSON, ensure_ascii=False))
+        if "来源编号超出范围" in text:                # 修复轮：返回已清理的干净稿
+            return FakeResp(FINAL_MD)
+        if "合成一本" in text or "续写" in text:      # 终稿/续写（终稿含"第一轮合并"字样，先判）
+            return FakeResp(self.final_md, self.final_finish)
+        if "第一轮合并" in text:
+            return FakeResp(json.dumps({"markdown": HALF_TXT}, ensure_ascii=False))
+        return FakeResp('{"ok": true}')  # probe 探针
+
+
+def _seed(repo, n=3):
+    repo.upsert_videos([
+        VideoMeta.from_raw({"aweme_id": f"a{i}", "desc": f"视频{i}", "duration": 60},
+                           sec_uid="sec-test")
+        for i in range(n)])
+    for i in range(n):
+        repo.set_transcript(Transcript(aweme_id=f"a{i}", source="asr",
+                                       full_text=f"口播转写内容{i}"))
+        repo.set_summary(f"a{i}", type("S", (), {
+            "theme": "AI编程", "content_type": "教程", "one_liner": "x",
+            "key_points": "[]", "entities": "[]", "hook_analysis": ""})(),
+            "m", status="structured")
+
+
+def test_build_manual_end_to_end(cfg, monkeypatch, tmp_path):
+    """map → 终稿：落盘 + save_learn 记录（3 条 = 1 批，跳过半程合并）。"""
+    import dva.nlp.learn as ln
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    fake = FakeCompletions()
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": fake})()})())
+    monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    path = ln.build_manual(cfg, "sec-test", console=silent)
+
+    assert path.name == ln.MANUAL_NAME
+    md = path.read_text("utf-8")
+    assert md.startswith("# 《AI 编程一线实战手册》")
+    row = repo.conn.execute(
+        "SELECT manual_md, video_total FROM learn_manuals").fetchone()
+    assert "实战手册" in row["manual_md"] and row["video_total"] == 3
+    # map 1 + 终稿 1 = 2 次（build_manual 显式传 mode，不触发 probe；≤2 批无半程）
+    assert len(fake.calls) == 2
+
+
+def test_build_manual_continues_on_truncation(cfg, monkeypatch, tmp_path):
+    """终稿 finish_reason=length → 自动续写拼接。"""
+    import dva.nlp.learn as ln
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    fake = FakeCompletions(final_finish="length")
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": fake})()})())
+    monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    path = ln.build_manual(cfg, "sec-test", console=silent)
+    # probe 1 + map 1 + 终稿 1 + 续写 1 = 4 次
+    assert len(fake.calls) == 4
+    assert path.read_text("utf-8").startswith("# 《AI 编程一线实战手册》")
+
+
+def test_build_manual_requires_transcript(cfg, tmp_path):
+    """无转写 → 报错而非空手册。"""
+    import dva.nlp.learn as ln
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    with pytest.raises(RuntimeError, match="先跑 dva extract"):
+        ln.build_manual(cfg, "sec-test", console=silent)
+
+
+def test_build_manual_repair_out_of_range_source(cfg, monkeypatch, tmp_path):
+    """终稿含假来源（V99 > 74）→ 自动触发修复轮并落库修订稿。"""
+    import dva.nlp.learn as ln
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    fake = FakeCompletions(final_md=FINAL_MD + "\n泛泛条目 (V99)（个人经验）")
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": fake})()})())
+    monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    path = ln.build_manual(cfg, "sec-test", console=silent)
+    # map 1 + 终稿 1 + 修复 1 = 3 次；修复轮返回干净稿，落盘无越界来源
+    assert len(fake.calls) == 3
+    md = path.read_text("utf-8")
+    assert "(V99)" not in md and "实战手册" in md
+
+
+def test_map_cache_reuse(cfg, monkeypatch, tmp_path):
+    """map 结果落缓存：第二次运行 map 不再调用（终稿仍重跑）。"""
+    import dva.nlp.learn as ln
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    fake = FakeCompletions()
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": fake})()})())
+    monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    ln.build_manual(cfg, "sec-test", console=silent)
+    n_first = len(fake.calls)
+    ln.build_manual(cfg, "sec-test", console=silent)
+    # 第二次：map 走缓存不再调用，只有终稿 1 次
+    assert len(fake.calls) == n_first + 1

@@ -48,10 +48,11 @@ dva discover "https://www.douyin.com/user/MS4wLjAB..."
 # ③ 提取内容：字幕 + ASR + OCR（--steps 可只跑部分；已 done 的自动跳过）
 dva extract "sec_uid" --steps "captions,asr,ocr"
 
-# ④ LLM 摘要 + 报告（需要 DVA_LLM_KEY）
+# ④ LLM 摘要 + 报告 + 实战手册（需要 DVA_LLM_KEY）
 $env:DVA_LLM_KEY='sk-...'
 dva summarize "sec_uid"          # 已 structured 的幂等跳过
-dva report "sec_uid"             # → data reports/<sec_uid>/latest.md
+dva report "sec_uid"             # → data/reports/<sec[:24]>/latest.md（账号诊断视角）
+dva learn "sec_uid"              # → AI编程一线实战手册.md（学习者视角：设计经验/问题→解法/个人判断）
 
 # 或者一条龙（无 key 时自动止步于 extract）
 dva run "sec_uid"

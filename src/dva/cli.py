@@ -286,6 +286,21 @@ def report(target: str) -> None:
 
 
 @app.command()
+def learn(target: str) -> None:
+    """《AI 编程一线实战手册》合成（学习者视角）：转写 → 设计经验/问题解法/个人判断。
+
+    需要 DVA_LLM_KEY。map 与半程合并落缓存，重跑零成本。
+    """
+    from dva.browser.profile import resolve_target
+    from dva.config import load_config
+    from dva.nlp.learn import build_manual
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+    build_manual(cfg, sec_uid, console=console)
+
+
+@app.command()
 def run(
     target: str,
     max: int = typer.Option(100, "--max", help="discover 采集上限"),

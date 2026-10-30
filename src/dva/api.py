@@ -200,6 +200,20 @@ def create_app(cfg=None) -> FastAPI:
         _spawn(job, build_report, cfg, sec_uid, job.console())
         return {"job_id": job.id, "sec_uid": sec_uid}
 
+    @app.post("/api/learn")
+    def learn(req: TargetReq):
+        import os
+
+        if not os.environ.get("DVA_LLM_KEY"):
+            raise HTTPException(400, "DVA_LLM_KEY 未设置")
+        from dva.nlp.learn import build_manual
+
+        cfg = _cfg()
+        sec_uid = _resolve(req.target)
+        job = Job("learn")
+        _spawn(job, build_manual, cfg, sec_uid, job.console())
+        return {"job_id": job.id, "sec_uid": sec_uid}
+
     # ---- 查询型端点 --------------------------------------------------------
 
     @app.get("/api/jobs/{job_id}")
@@ -267,6 +281,23 @@ def create_app(cfg=None) -> FastAPI:
         if not row:
             raise HTTPException(404, "尚无报告——先跑 summarize + report")
         return {"markdown": row["report_md"], "generated_at": row["generated_at"],
+                "model": row["model"]}
+
+    @app.get("/api/bloggers/{sec_uid}/learn")
+    def blogger_learn(sec_uid: str):
+        from dva.db.repo import open_repo
+
+        _conn, repo = open_repo(_cfg().paths.db)
+        row = repo.conn.execute(
+            """
+            SELECT manual_md, generated_at, model FROM learn_manuals
+            WHERE sec_uid = ? ORDER BY generated_at DESC LIMIT 1
+            """,
+            (sec_uid,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404, "尚无手册——先跑 summarize + learn")
+        return {"markdown": row["manual_md"], "generated_at": row["generated_at"],
                 "model": row["model"]}
 
     @app.get("/api/usage")

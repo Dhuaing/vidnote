@@ -62,6 +62,12 @@ CREATE TABLE IF NOT EXISTS blogger_reports (
   PRIMARY KEY (sec_uid, generated_at)
 );
 
+CREATE TABLE IF NOT EXISTS learn_manuals (
+  sec_uid TEXT, generated_at TEXT, model TEXT,
+  video_total INTEGER, manual_md TEXT, manual_path TEXT,
+  PRIMARY KEY (sec_uid, generated_at)
+);
+
 CREATE TABLE IF NOT EXISTS task_state (
   aweme_id TEXT, step TEXT, status TEXT, error TEXT, updated_at TEXT,
   PRIMARY KEY (aweme_id, step)

@@ -50,8 +50,10 @@ class Config:
 
 
 DEFAULTS: dict[str, dict] = {
-    "llm": {"base_url": "https://api.deepseek.com/v1", "model": "deepseek-chat",
-            "model_report": "deepseek-chat", "batch": 30},
+    # deepseek-chat 是平台兼容别名（实际路由 DeepSeek-V4.1-Flash）——2026-10 起 /models
+    # 只暴露 deepseek-flash 与 deepseek-v4-pro，显式写新名，避免别名将来被移除
+    "llm": {"base_url": "https://api.deepseek.com/v1", "model": "deepseek-flash",
+            "model_report": "deepseek-flash", "batch": 30},
     "limits": {"max_videos_per_run": 100, "max_collect_seconds": 300},
     "freq": {"scroll_delay": [3.0, 8.0], "detail_delay": [1.0, 3.0], "stream_concurrency": 2},
     "asr": {"model": "medium", "compute_type": "int8"},

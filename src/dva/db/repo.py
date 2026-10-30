@@ -193,6 +193,18 @@ class Repo:
         )
         self.conn.commit()
 
+    def save_learn(self, sec_uid: str, model: str, video_total: int, manual_md: str,
+                   manual_path: str | Path) -> None:
+        self.conn.execute(
+            """
+            INSERT OR REPLACE INTO learn_manuals
+              (sec_uid, generated_at, model, video_total, manual_md, manual_path)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (sec_uid, _now_iso(), model, video_total, manual_md, str(manual_path)),
+        )
+        self.conn.commit()
+
     # ---- 状态机（task_state）---------------------------------------------
     def retry_errors(self, sec_uid: str, step: str | None = None) -> int:
         """T7.2 retry：重置该博主 error 状态（删 task_state 行回 pending）；可指定 step。"""
