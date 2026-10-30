@@ -106,15 +106,19 @@ class LLMClient:
         self.mode = mode or probe_and_cache(cfg)
 
     def chat_structured(self, msgs: list[dict], schema: dict | None,
-                        model: str | None = None, purpose: str = "video") -> tuple[dict | None, str]:
+                        model: str | None = None, purpose: str = "video",
+                        max_tokens: int | None = None) -> tuple[dict | None, str]:
         """消息 + JSON schema → (data, mode)。限流重试 3 次；拒答 (None,"refused")。
 
         purpose：用途标记（probe/video/map/reduce），随 usage 记账（P9/P13）。
+        max_tokens：长输出场景显式抬高（默认 4k，长文档合并会被截断）。
         """
         model = model or self.cfg.llm_model
         for attempt in range(3):
             try:
                 kwargs: dict = {}
+                if max_tokens:
+                    kwargs["max_tokens"] = max_tokens
                 if self.mode == "json_schema" and schema:
                     kwargs["response_format"] = {"type": "json_schema", "json_schema": {
                         "name": "resp", "strict": True, "schema": schema}}
