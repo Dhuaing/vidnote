@@ -1,0 +1,35 @@
+# Changelog
+
+本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
+版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+## [0.1.0] - 2026-10-30
+
+首个公开版本。核心为 Python 库（`import dva`），CLI / HTTP API / 本地 UI 三种薄壳任选。
+
+### Added
+
+- **采集**（discover）：Playwright 打开博主主页，拦截页面自身 API 请求收集全部视频元数据，
+  边滚边落库；支持主页 URL / sec_uid 双输入；含作品数对账（±10% 阈值告警）。
+  不逆向任何签名算法。
+- **提取**（extract）：三段状态机（captions / asr / ocr），`task_state` 幂等推进、
+  中断无损续跑；captions 命中即零网络结束，否则 ffmpeg 读流（仅音频，默认不落 mp4）
+  → faster-whisper 转写；fps 抽帧 → RapidOCR → pHash 去重；图集帖（aweme_type=68）
+  走原图直下 OCR 通道。
+- **并行流水线**（`--parallel`）：浏览器驻主线程、单 worker 纯计算线程；
+  读流一次双输出（asr+ocr 共享）。
+- **LLM 层**：OpenAI 兼容接口（key 走 `DVA_LLM_KEY` 环境变量），逐条结构化摘要
+  （structured / degraded / refused 三态落库）+ map-reduce 账号级报告
+  （统计数字全部本地 SQL 生成注入，禁止模型估算）；token 用量记账与成本估算。
+- **报告**：Jinja2 渲染 Markdown 报告（账号定位 / 主题矩阵 / 爆款特征 / 摘要清单等）。
+- **本地 UI**（`dva serve`）：FastAPI 薄壳（10 端点）+ 单文件前端
+  （无构建链，进度卡轮询 / 视频表 / 报告渲染 / 用量表 / 任务日志）。
+- **运维**：单实例锁（`.dva.lock`，陈旧锁自动接管）、`dva doctor` 依赖体检、
+  `dva status` / `dva retry` / `dva clean` / `dva usage`。
+
+### Security / Compliance
+
+- 登录态、数据库、媒体、报告全部落在 `data/`（已 gitignore），不入版本库。
+- 仅供个人学习研究；不逆向平台签名算法；频控默认人手速级。

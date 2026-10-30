@@ -4,7 +4,7 @@ import pytest
 
 from dva.browser.profile import resolve_target
 
-UID = "MS4wLjABAAAAHekEa4VUztBwIlXsJ4HiTooNvLgNSzvsoI3YW4FQbnwwlvgoxJz4kQMXZTYV3uk6"
+UID = "MS4wLjABAAAAsampleSecUid0123456789abcdefXYZabcdeFGHIJKLmnopqrstuvwx"  # 假 uid，仅测解析
 
 
 def test_resolve_from_url_with_query():
