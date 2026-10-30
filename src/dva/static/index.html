@@ -6,6 +6,7 @@
 <title>dva · 博主视频分析</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
 <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
 <style>
   /* ---- 设计令牌：间距 4px 阶 / 半径两档 / 语义色 ---- */
   :root {
@@ -338,9 +339,12 @@ async function loadVideos() {
 async function loadReport() {
   try {
     const r = await api(`/api/bloggers/${state.secUid}/report`);
-    $("report-body").innerHTML = window.marked
-      ? `<div class="prose">${marked.parse(r.markdown)}</div>`
-      : `<pre class="log">${esc(r.markdown)}</pre>`;
+    /* 报告正文含敌对内容（博主视频文本 → LLM 输出），必须消毒——威胁建模 F1。
+       marked 允许原生 HTML；无 marked/DOMPurify（CDN 断链）时降级为转义原文。 */
+    const html = window.marked && window.DOMPurify
+      ? DOMPurify.sanitize(marked.parse(r.markdown), { USE_PROFILES: { html: true } })
+      : null;
+    $("report-body").innerHTML = html ?? `<pre class="log">${esc(r.markdown)}</pre>`;
   } catch (e) { $("report-body").innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 

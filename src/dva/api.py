@@ -89,6 +89,19 @@ def create_app(cfg=None) -> FastAPI:
     app = FastAPI(title="dva", version="0.1.0")
     app.state.cfg = cfg
 
+    # ---- 威胁建模 F2（docs/威胁建模.md）：Host 校验 ----
+    # 服务虽只绑 127.0.0.1，但浏览器同源策略挡不住 DNS rebinding
+    # （恶意网页把域名解析到 127.0.0.1 即同源读接口）。校验 Host 白名单兜底。
+    @app.middleware("http")
+    async def _host_allowlist(request, call_next):
+        host = (request.headers.get("host") or "").split(":")[0].lower()
+        if host not in ("127.0.0.1", "localhost"):
+            from fastapi.responses import JSONResponse
+
+            return JSONResponse({"detail": f"非法 Host: {host or '(缺)'}"},
+                                status_code=421)
+        return await call_next(request)
+
     def _cfg():
         from dva.config import load_config
 

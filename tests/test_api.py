@@ -34,7 +34,8 @@ def repo(tmp_path):
 def client(repo, tmp_path, monkeypatch):
     cfg = load_config(root=tmp_path)
     app = create_app(cfg)
-    with TestClient(app) as c:
+    # base_url 指 127.0.0.1 → Host 头过 F2 白名单中间件
+    with TestClient(app, base_url="http://127.0.0.1") as c:
         yield c, cfg, repo
 
 
@@ -115,6 +116,16 @@ def test_index_html_served(client):
     assert r.status_code == 200
     assert "博主视频分析" in r.text
     assert r.headers["content-type"].startswith("text/html")
+
+
+def test_host_allowlist(client):
+    """威胁建模 F2：DNS rebinding 防御——非 localhost Host 一律 421。"""
+    c, cfg, repo = client
+    assert c.get("/api/bloggers").status_code == 200          # 正常（TestClient 默认 host）
+    r = c.get("/api/bloggers", headers={"Host": "evil.example.com"})
+    assert r.status_code == 421
+    r = c.get("/api/bloggers", headers={"Host": "127.0.0.1:8000"})
+    assert r.status_code == 200                               # 带端口也放行
 
 
 def test_query_endpoints(client):
