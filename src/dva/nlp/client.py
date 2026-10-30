@@ -145,11 +145,13 @@ def _record_usage(cfg, model: str, usage, purpose: str) -> None:
     """P9/P13 用量记账：逐调用追加 data/cache/llm_usage.jsonl。
 
     只记 token（价格会变，成本换算放读取侧）；usage 缺失（部分兼容端）跳过不记账。
+    缓存命中 token（DeepSeek prompt_cache_hit_tokens）单记——计价差 50~100 倍。
     """
     if usage is None or not getattr(usage, "prompt_tokens", None):
         return
     row = {"ts": int(time.time()), "model": model, "purpose": purpose,
            "prompt_tokens": int(usage.prompt_tokens),
+           "cache_hit_tokens": int(getattr(usage, "prompt_cache_hit_tokens", 0) or 0),
            "completion_tokens": int(usage.completion_tokens or 0)}
     try:
         cfg.paths.cache.mkdir(parents=True, exist_ok=True)
@@ -159,14 +161,34 @@ def _record_usage(cfg, model: str, usage, purpose: str) -> None:
         log.warning("usage 记账写盘失败（不影响主流程）")
 
 
+# DeepSeek flash 牌价（2026-10 官方文档，¥/M）：高峰=工作日 9-12/14-18（北京时间），
+# 空闲时段（含周末全天）一律半价。价格可能变动，可在 data/config.toml 覆盖。
+_PEAK = {"hit": 0.04, "in": 2.0, "out": 8.0}
+_OFF = {"hit": 0.02, "in": 1.0, "out": 4.0}
+
+
+def _is_peak(ts: int) -> bool:
+    """调用时刻（Unix 秒）是否 DeepSeek 高峰时段（北京时间工作日 9-12/14-18）。"""
+    from datetime import datetime, timezone, timedelta
+
+    local = datetime.fromtimestamp(ts, tz=timezone(timedelta(hours=8)))
+    if local.weekday() >= 5:  # 周末全天空闲价
+        return False
+    h = local.hour + local.minute / 60
+    return (9 <= h < 12) or (14 <= h < 18)
+
+
 def usage_summary(cfg) -> dict:
     """聚合 llm_usage.jsonl → 按 (model, purpose) 汇总 token；估算成本（¥）。
 
-    价格默认 DeepSeek deepseek-chat（输入 ¥2/M、输出 ¥8/M，缓存命中更便宜——
-    这里按无缓存保守估算），可在 data/config.toml [llm] price_in/price_out 覆盖。
+    三档计价：缓存命中输入 / 缓存未命中输入 / 输出，高峰时段按调用时刻逐行判定
+    （空闲半价）。config.toml [llm] price_hit/price_in/price_out 设非零值 = 平价
+    不分档（旧口径）。旧流水行无 cache_hit_tokens 按 0（全未命中，保守）。
     """
     path = cfg.paths.cache / "llm_usage.jsonl"
+    prices_flat = any((cfg.llm_price_hit, cfg.llm_price_in, cfg.llm_price_out))
     agg: dict[tuple[str, str], dict[str, int]] = {}
+    cost_by: dict[tuple[str, str], float] = {}
     if path.exists():
         for line in path.read_text("utf-8").splitlines():
             try:
@@ -174,18 +196,29 @@ def usage_summary(cfg) -> dict:
             except json.JSONDecodeError:
                 continue
             k = (r.get("model") or "?", r.get("purpose") or "?")
-            a = agg.setdefault(k, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0})
+            a = agg.setdefault(k, {"calls": 0, "prompt_tokens": 0, "cache_hit_tokens": 0,
+                                   "completion_tokens": 0})
             a["calls"] += 1
             a["prompt_tokens"] += int(r.get("prompt_tokens") or 0)
+            a["cache_hit_tokens"] += int(r.get("cache_hit_tokens") or 0)
             a["completion_tokens"] += int(r.get("completion_tokens") or 0)
-    price_in = getattr(cfg, "llm_price_in", 2.0)   # ¥ / M input tokens
-    price_out = getattr(cfg, "llm_price_out", 8.0)  # ¥ / M output tokens
+            if prices_flat:  # 平价：命中与未命中同价（用户显式指定）
+                p = {"hit": cfg.llm_price_hit or cfg.llm_price_in,
+                     "in": cfg.llm_price_in, "out": cfg.llm_price_out}
+            else:
+                p = _PEAK if _is_peak(int(r.get("ts") or 0)) else _OFF
+            hit = int(r.get("cache_hit_tokens") or 0)
+            miss = int(r.get("prompt_tokens") or 0) - hit
+            out = int(r.get("completion_tokens") or 0)
+            cost_by[k] = cost_by.get(k, 0.0) + (
+                hit / 1e6 * p["hit"] + miss / 1e6 * p["in"] + out / 1e6 * p["out"])
     rows = []
     for (model, purpose), a in sorted(agg.items()):
-        cost = a["prompt_tokens"] / 1e6 * price_in + a["completion_tokens"] / 1e6 * price_out
-        rows.append({"model": model, "purpose": purpose, **a, "cost_yuan": round(cost, 4)})
+        rows.append({"model": model, "purpose": purpose, **a,
+                     "cost_yuan": round(cost_by.get((model, purpose), 0.0), 4)})
     return {"rows": rows,
             "total_calls": sum(a["calls"] for a in agg.values()),
             "total_prompt": sum(a["prompt_tokens"] for a in agg.values()),
+            "total_cache_hit": sum(a["cache_hit_tokens"] for a in agg.values()),
             "total_completion": sum(a["completion_tokens"] for a in agg.values()),
             "total_cost_yuan": round(sum(r["cost_yuan"] for r in rows), 4)}

@@ -266,10 +266,11 @@ def usage() -> None:
         return
     for r in s["rows"]:
         console.print(f"  {r['model']} / {r['purpose']}: {r['calls']} 次 "
-                      f"in={r['prompt_tokens']} out={r['completion_tokens']} "
-                      f"≈¥{r['cost_yuan']}")
+                      f"in={r['prompt_tokens']}（命中 {r['cache_hit_tokens']}）"
+                      f" out={r['completion_tokens']} ≈¥{r['cost_yuan']}")
     console.print(f"[bold]合计 {s['total_calls']} 次 / "
-                  f"in={s['total_prompt']} out={s['total_completion']} tokens / "
+                  f"in={s['total_prompt']}（缓存命中 {s['total_cache_hit']}）"
+                  f" out={s['total_completion']} tokens / "
                   f"估算 ≈¥{s['total_cost_yuan']}[/bold]")
 
 

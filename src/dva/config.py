@@ -31,6 +31,9 @@ class Config:
     llm_model: str
     llm_model_report: str
     llm_batch: int
+    llm_price_hit: float  # ¥/M 缓存命中输入；0 = 自动按 DeepSeek flash 时段牌价
+    llm_price_in: float   # ¥/M 缓存未命中输入；0 = 自动
+    llm_price_out: float  # ¥/M 输出；0 = 自动
     # limits / freq
     max_videos_per_run: int
     max_collect_seconds: int
@@ -53,7 +56,8 @@ DEFAULTS: dict[str, dict] = {
     # deepseek-chat 是平台兼容别名（实际路由 DeepSeek-V4.1-Flash）——2026-10 起 /models
     # 只暴露 deepseek-flash 与 deepseek-v4-pro，显式写新名，避免别名将来被移除
     "llm": {"base_url": "https://api.deepseek.com/v1", "model": "deepseek-flash",
-            "model_report": "deepseek-flash", "batch": 30},
+            "model_report": "deepseek-flash", "batch": 30,
+            "price_hit": 0.0, "price_in": 0.0, "price_out": 0.0},
     "limits": {"max_videos_per_run": 100, "max_collect_seconds": 300},
     "freq": {"scroll_delay": [3.0, 8.0], "detail_delay": [1.0, 3.0], "stream_concurrency": 2},
     "asr": {"model": "medium", "compute_type": "int8"},
@@ -90,6 +94,9 @@ def load_config(root: Path | None = None) -> Config:
         llm_model=merged["llm"]["model"],
         llm_model_report=merged["llm"]["model_report"],
         llm_batch=int(merged["llm"]["batch"]),
+        llm_price_hit=float(merged["llm"]["price_hit"]),
+        llm_price_in=float(merged["llm"]["price_in"]),
+        llm_price_out=float(merged["llm"]["price_out"]),
         max_videos_per_run=int(merged["limits"]["max_videos_per_run"]),
         max_collect_seconds=int(merged["limits"]["max_collect_seconds"]),
         scroll_delay=tuple(merged["freq"]["scroll_delay"]),

@@ -257,9 +257,10 @@ class _Usage:
 
 
 def test_usage_recorded_and_summarized(cfg, monkeypatch):
-    """成功调用记账 JSONL；usage_summary 聚合 + 成本估算。"""
+    """成功调用记账 JSONL（含缓存命中字段）；usage_summary 聚合 + 成本估算。"""
     from dva.nlp import client as cl
 
+    monkeypatch.setattr(cl, "_is_peak", lambda ts: True)   # 钉死时段，成本可断言
     resp = FakeResp('{"theme": "x"}')
     resp.usage = _Usage(100, 50)
     c = _client_with([resp], cfg=cfg)
@@ -270,11 +271,59 @@ def test_usage_recorded_and_summarized(cfg, monkeypatch):
     assert path.exists()
     row = json.loads(path.read_text("utf-8").splitlines()[0])
     assert row["prompt_tokens"] == 100 and row["completion_tokens"] == 50
-    assert row["purpose"] == "video"          # 默认用途标记
+    assert row["cache_hit_tokens"] == 0     # 兼容端无该字段 → 0（保守全按未命中）
+    assert row["purpose"] == "video"        # 默认用途标记
 
     s = cl.usage_summary(cfg)
     assert s["total_calls"] == 1 and s["total_prompt"] == 100
-    # 100/1e6*2 + 50/1e6*8 = 0.0006
+    # 高峰全未命中：100/1e6*2 + 50/1e6*8 = 0.0006
+    assert s["total_cost_yuan"] == 0.0006
+
+
+def test_usage_cache_hit_and_offpeak_pricing(cfg):
+    """三档计价：命中 0.02 + 未命中 1 + 输出 4（空闲半价）；高峰翻倍。"""
+    import json as _json
+
+    from dva.nlp import client as cl
+
+    path = cfg.paths.cache / "llm_usage.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # 周六 12:00 北京时间 = 空闲时段（2026-10-31）；1M 输入其中 0.8M 命中 + 1M 输出
+    saturday = 1793332814
+    # 周五 10:00 北京时间 = 高峰（2026-10-30）
+    friday_peak = 1793325600
+    path.write_text(
+        _json.dumps({"ts": saturday, "model": "m", "purpose": "video",
+                     "prompt_tokens": 1_000_000, "cache_hit_tokens": 800_000,
+                     "completion_tokens": 1_000_000}) + "\n" +
+        _json.dumps({"ts": friday_peak, "model": "m", "purpose": "map",
+                     "prompt_tokens": 1_000_000, "cache_hit_tokens": 0,
+                     "completion_tokens": 0}) + "\n",
+        encoding="utf-8")
+    s = cl.usage_summary(cfg)
+    # 空闲：0.8*0.02 + 0.2*1 + 1*4 = 4.216；高峰：1*2 = 2.0
+    by_purpose = {r["purpose"]: r["cost_yuan"] for r in s["rows"]}
+    assert by_purpose["video"] == 4.216
+    assert by_purpose["map"] == 2.0
+    assert s["total_cache_hit"] == 800_000
+    assert s["total_cost_yuan"] == 6.216
+
+
+def test_usage_flat_price_override(cfg):
+    """config 覆盖 price_in/price_out → 平价不分档（旧行为兼容）。"""
+    from dataclasses import replace
+
+    from dva.nlp import client as cl
+
+    cfg2 = replace(cfg, llm_price_in=2.0, llm_price_out=8.0)
+    path = cfg.paths.cache / "llm_usage.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "ts": 1793332814, "model": "m", "purpose": "video",
+        "prompt_tokens": 100, "cache_hit_tokens": 90,
+        "completion_tokens": 50}), encoding="utf-8")
+    s = cl.usage_summary(cfg2)
+    # 平价：命中同价 100/1e6*2 + 50/1e6*8 = 0.0006
     assert s["total_cost_yuan"] == 0.0006
 
 
