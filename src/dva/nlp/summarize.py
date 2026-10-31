@@ -117,6 +117,8 @@ def run_summarize(cfg, sec_uid: str, video_limit: int = 0, console=None) -> dict
 def _save(repo, aid: str, status: str, obj, t: dict, cfg) -> None:
     """三态统一落库：degraded/refused 用占位 VideoSummary + status 标记。"""
     if isinstance(obj, SummaryDegraded):
+        from dva.nlp.prompts import clip_transcript
+
         full = str(t.get("full_text") or "")
         s = VideoSummary(
             theme="（拒答）" if obj.mode == "refused" else "（降级）",

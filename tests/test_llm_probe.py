@@ -216,6 +216,38 @@ def test_summarize_video_degraded_on_garbage(cfg):
     assert status == "degraded" and isinstance(obj, SummaryDegraded)
 
 
+def test_run_summarize_degraded_save_no_nameerror(cfg, monkeypatch, tmp_path):
+    """回归：LLM 调用异常 → 降级落库路径（_save 曾漏导入 clip_transcript 直接 NameError）。"""
+    import dva.nlp.summarize as sz
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": "a1", "desc": "标题"}, sec_uid="sec-test")])
+    repo.set_transcript(Transcript(aweme_id="a1", source="asr", full_text="口播全文"))
+
+    calls = {"n": 0}
+
+    def create(**kw):
+        text = kw["messages"][0]["content"]
+        if "语音全文" not in text:          # probe 探针正常应答，只让摘要调用炸
+            return type("R", (), {"choices": [type("C2", (), {
+                "message": type("M", (), {"content": '{"ok": true}'})(),
+                "finish_reason": "stop"})]})()
+        raise RuntimeError("连接被重置")
+
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": type(
+            "P", (), {"create": staticmethod(create)})()})()})())
+    monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
+    monkeypatch.setattr(sz, "_sleep", lambda s: None)
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    r = sz.run_summarize(cfg, "sec-test", console=silent)
+    assert r["degraded"] == 1
+    assert repo.summary_status("a1") == "degraded"
+
+
 def test_run_summarize_persists_and_idempotent(cfg, monkeypatch, tmp_path):
     """run_summarize：structured 落库 + 二次运行幂等（不再触 LLM）。"""
     import dva.nlp.summarize as sz
