@@ -103,11 +103,14 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
     cache.mkdir(parents=True, exist_ok=True)
 
     # ---- map：分批提取三类材料（文件缓存，重跑零成本）----
+    # 缓存键带行数：转写集合增长（如 ASR 补齐后 74→367）自动失效旧缓存，
+    # 不会撞上旧批次内容（同一 sec 行数不同 = 批次划分与编号全变）
     batch_size = 19
     batches = [rows[i:i + batch_size] for i in range(0, len(rows), batch_size)]
+    rkey = f"r{len(rows)}"
     map_notes: list[str] = []
     for bi, batch in enumerate(batches, 1):
-        cf = cache / f"learn_map_{sec_uid[:24]}_{bi}.json"
+        cf = cache / f"learn_map_{sec_uid[:24]}_{rkey}_{bi}.json"
         if cf.exists():
             map_notes.append(json.loads(cf.read_text(encoding="utf-8"))["markdown"])
             console.print(f"map {bi}/{len(batches)} ✓（缓存）")
@@ -151,8 +154,8 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
     if len(map_notes) <= 2:
         halves = map_notes
     else:
-        halves = [_merge(map_notes[:2], LEARN_HALF, cache_name=f"learn_half_a_{sec_uid[:24]}.md"),
-                  _merge(map_notes[2:], LEARN_HALF, cache_name=f"learn_half_b_{sec_uid[:24]}.md")]
+        halves = [_merge(map_notes[:2], LEARN_HALF, cache_name=f"learn_half_a_{sec_uid[:24]}_{rkey}.md"),
+                  _merge(map_notes[2:], LEARN_HALF, cache_name=f"learn_half_b_{sec_uid[:24]}_{rkey}.md")]
     md, reason = _plain(LEARN_FINAL.format(
         notes=("\n\n---\n\n".join(halves))[:60000],
         total=len(rows), toc=TOC_SPEC))
