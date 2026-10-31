@@ -23,6 +23,8 @@ MANUAL_NAME = "AI编程一线实战手册.md"
 # deepseek-flash 最大输出 393k——32k 绰绰有余（终稿约 1.5 万字≈2 万 tok，截断基本绝迹）
 _MAX_TOKENS = 32768
 _TEMPERATURE = 0.2
+# 材料字符帽：flash 1M ctx 下 20 万字≈十几万 tok，绰绰有余；旧值 60000 会静默砍尾
+_NOTES_CAP = 200_000
 
 LEARN_MAP = """你是 AI 工程实战经验的整理员。下面是抖音一位一线 AI 编程实战博主（带团队转AI的技术负责人）的若干条视频完整口播转写。
 从中提取三类材料，供一线开发者学习：
@@ -143,21 +145,28 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
             if cf.exists():
                 return cf.read_text(encoding="utf-8")
         notes = "\n\n---\n\n".join(parts)
-        md, reason = _plain(template.format(notes=notes[:60000], **kw))
+        md, reason = _plain(template.format(notes=notes[:_NOTES_CAP], **kw))
         if len(md.strip()) < 200:
             raise RuntimeError(f"合并失败：输出过短（{len(md)} 字，finish={reason}）")
         if cache_name:
             (cache / cache_name).write_text(md, encoding="utf-8")
         return md
 
-    # ---- reduce：≤2 批直接进终稿；否则两级半程合并（每级输出减半防截断）----
+    # ---- reduce：≤2 批直接进终稿；否则按体量均衡切成两半各自合并（防单侧过载）----
     if len(map_notes) <= 2:
         halves = map_notes
     else:
-        halves = [_merge(map_notes[:2], LEARN_HALF, cache_name=f"learn_half_a_{sec_uid[:24]}_{rkey}.md"),
-                  _merge(map_notes[2:], LEARN_HALF, cache_name=f"learn_half_b_{sec_uid[:24]}_{rkey}.md")]
+        total = sum(len(n) for n in map_notes)
+        acc, cut = 0, 1
+        for i, n in enumerate(map_notes):
+            acc += len(n)
+            if acc * 2 >= total:        # 累计过半 → 在此切（i 前闭，i+1 起）
+                cut = i + 1
+                break
+        halves = [_merge(map_notes[:cut], LEARN_HALF, cache_name=f"learn_half_a_{sec_uid[:24]}_{rkey}.md"),
+                  _merge(map_notes[cut:], LEARN_HALF, cache_name=f"learn_half_b_{sec_uid[:24]}_{rkey}.md")]
     md, reason = _plain(LEARN_FINAL.format(
-        notes=("\n\n---\n\n".join(halves))[:60000],
+        notes=("\n\n---\n\n".join(halves))[:_NOTES_CAP],
         total=len(rows), toc=TOC_SPEC))
     if len(md.strip()) < 200:
         raise RuntimeError(f"合并失败：输出过短（{len(md)} 字，finish={reason}）")
