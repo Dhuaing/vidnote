@@ -345,6 +345,7 @@ async function loadVideos() {
 
 /* ---- 报告 ---- */
 async function loadReport() {
+  if (!state.secUid) { $("report-body").innerHTML = '<div class="empty">先在「博主」页选择一位博主</div>'; return; }
   try {
     const r = await api(`/api/bloggers/${state.secUid}/report`);
     /* 报告正文含敌对内容（博主视频文本 → LLM 输出），必须消毒——威胁建模 F1。
@@ -359,6 +360,7 @@ async function loadReport() {
 
 /* ---- 实战手册 ---- */
 async function loadLearn() {
+  if (!state.secUid) { $("learn-body").innerHTML = '<div class="empty">先在「博主」页选择一位博主</div>'; return; }
   try {
     const r = await api(`/api/bloggers/${state.secUid}/learn`);
     /* 同报告：正文含敌对内容，DOMPurify 消毒，断链降级转义原文（威胁建模 F1） */
