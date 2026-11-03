@@ -12,7 +12,7 @@ import logging
 import re
 import threading
 import time
-from random import randint, uniform
+from random import randint
 
 from rich.console import Console
 
@@ -110,6 +110,9 @@ def open_profile_and_collect(
 
     deadline = time.time() + cfg.max_collect_seconds
     stale_rounds, last_count = 0, 0
+    from dva.adaptive import AdaptiveDelay
+
+    delay = AdaptiveDelay(cfg.scroll_delay)  # 自适应频控：风控退避，顺利回落
     try:
         while not stop.is_set() and time.time() < deadline:
             try:
@@ -117,8 +120,9 @@ def open_profile_and_collect(
                 # —— 先移到内容区中央再滚（实测 symptom：永远只收到首屏 21 条）
                 page.mouse.move(randint(400, 900), randint(300, 600))
                 page.mouse.wheel(0, randint(600, 1400))
-                time.sleep(uniform(*cfg.scroll_delay))
+                time.sleep(delay.sample())
             except RiskControlEvent as exc:
+                delay.on_failure()
                 console.print(f"[red]✗ 风控信号：{exc}[/red]")
                 shot = cfg.paths.data / f"risk_{int(time.time())}.png"
                 try:
@@ -139,6 +143,7 @@ def open_profile_and_collect(
                     break
             else:
                 stale_rounds, last_count = 0, len(collected)
+                delay.on_success()  # 有新增 = 顺利信号
                 console.print(f"  已捕获 [bold]{len(collected)}[/bold] 条…")
     finally:
         try:

@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import logging
 import time
-from random import uniform
 
+from dva.adaptive import AdaptiveDelay
 from dva.browser.aweme_detail import SelfHealExhausted, get_detail
 from dva.extract.asr import transcribe as asr_transcribe
 from dva.extract.captions import extract_caption_if_any
@@ -203,6 +203,7 @@ def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
                       "浏览器 profile 与数据库不能并行占用；删除锁文件可强制继续[/red]")
         return stats
     console.print(f"[bold]extract 开始：{len(batch)} 条 × steps={steps}[/bold]")
+    delay = AdaptiveDelay(cfg.detail_delay)  # 自适应频控：异常退避，顺利回落
     ctx = open_session(cfg)
     try:
         for i, v in enumerate(batch, 1):
@@ -220,10 +221,14 @@ def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
                 repo.update_task(aid, Step.CAPTION, "error", str(exc)[:300])
                 r = "error"
             stats[r] = stats.get(r, 0) + 1
+            if r == "error":
+                delay.on_failure()
+            else:
+                delay.on_success()
             if r != "skipped" or i == len(batch):
                 console.print(f"  [{i}/{len(batch)}] {aid} → {r}")
             if i < len(batch):
-                time.sleep(uniform(*cfg.detail_delay))
+                time.sleep(delay.sample())
     finally:
         close_session(ctx)
         lock.release()

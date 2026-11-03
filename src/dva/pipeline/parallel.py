@@ -17,7 +17,6 @@ import queue
 import threading
 import time
 from dataclasses import dataclass, field
-from random import uniform
 
 from dva.browser.aweme_detail import SelfHealExhausted, get_detail
 from dva.extract.media import Artifacts
@@ -112,6 +111,9 @@ def run_extract_parallel(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions"
         return stats
 
     console.print(f"[bold]extract(并行) 开始：{len(batch)} 条 × steps={steps}[/bold]")
+    from dva.adaptive import AdaptiveDelay
+
+    delay = AdaptiveDelay(cfg.detail_delay)  # 自适应频控：异常退避，顺利回落
     ctx = open_session(cfg)
     worker = _Worker()
     held_ocr: dict[str, _HeldOcr] = {}   # aweme_id → 等本视频 ASR 落库后提交
@@ -123,15 +125,18 @@ def run_extract_parallel(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions"
                 _drain(repo, worker, held_ocr, stats, cfg, block=True)
             try:
                 _advance(cfg, repo, ctx, aid, v, steps, worker, held_ocr)
+                delay.on_success()
             except SelfHealExhausted as exc:
+                delay.on_failure()
                 repo.update_task(aid, Step.ASR, "error", str(exc)[:300])
                 stats["error"] += 1
             except Exception:  # noqa: BLE001 —— 单条失败不阻断
+                delay.on_failure()
                 log.exception("advance %s 异常", aid)
                 repo.update_task(aid, Step.CAPTION, "error", "advance 异常")
                 stats["error"] += 1
             if i < len(batch):
-                time.sleep(uniform(*cfg.detail_delay))
+                time.sleep(delay.sample())
         while worker.outstanding() > 0 or held_ocr:   # 收尾：等全部在途任务落地
             _drain(repo, worker, held_ocr, stats, cfg, block=True)
     finally:
