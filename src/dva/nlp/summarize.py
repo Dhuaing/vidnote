@@ -19,6 +19,9 @@ def _sleep(sec: float) -> None:
     time.sleep(sec)  # 测试注入点
 
 
+_BREAKER_TRIP = 5  # 连续 N 条 LLMSDKFailed → 熔断中止本轮（LLM 疑似宕机）
+
+
 def summarize_video(client, meta: dict, transcript: dict | None,
                     ocrs: list, cfg) -> tuple[str, VideoSummary | SummaryDegraded]:
     """单视频 → (status, 摘要对象)。status ∈ structured/degraded/refused。
@@ -69,7 +72,7 @@ def _open_repo(db_path):
 
 def run_summarize(cfg, sec_uid: str, video_limit: int = 0, console=None) -> dict:
     """遍历有 transcript 的视频逐条摘要（幂等：已 structured 跳过）。返回三态计数。"""
-    from dva.nlp.client import LLMClient
+    from dva.nlp.client import LLMClient, LLMSDKFailed
     from dva.nlp.prompts import clip_transcript
 
     console = console or _quiet()
@@ -92,6 +95,7 @@ def run_summarize(cfg, sec_uid: str, video_limit: int = 0, console=None) -> dict
                 "no_transcript": no_transcript}
 
     stats = {"structured": 0, "degraded": 0, "refused": 0}
+    consec_fail = 0  # 连续 LLMSDKFailed 计数（熔断用）
     console.print(f"[bold]summarize 开始：{len(batch)} 条[/bold]")
     for i, (meta, t) in enumerate(batch, 1):
         aid = meta["aweme_id"]
@@ -101,10 +105,27 @@ def run_summarize(cfg, sec_uid: str, video_limit: int = 0, console=None) -> dict
             continue
         try:
             status, obj = summarize_video(client, meta, t, repo.get_ocr(aid), cfg)
-        except Exception as exc:  # noqa: BLE001 —— LLMSDKFailed 等：单条失败记降级不阻断
+        except LLMSDKFailed as exc:
+            consec_fail += 1
+            log.exception("summarize %s LLM 调用失败（连续 %d 次）", aid, consec_fail)
+            status, obj = "degraded", SummaryDegraded(
+                aweme_id=aid, text=f"LLM 调用失败: {str(exc)[:120]}", mode="degraded")
+            if consec_fail >= _BREAKER_TRIP:
+                # 熔断：LLM 疑似宕机，继续只会白烧重试（368 条 × ~35s）——中止本轮，
+                # 已完成的已落库，重跑幂等续传
+                _save(repo, aid, status, obj, t, cfg)
+                stats[status] = stats.get(status, 0) + 1
+                console.print(f"  [{i}/{len(batch)}] {aid} → {status}")
+                console.print(f"[red]连续 {consec_fail} 条 LLM 调用失败——"
+                              "疑似服务不可用，本轮中止（重跑 dva summarize 续传）[/red]")
+                break
+        except Exception as exc:  # noqa: BLE001 —— 单条失败记降级不阻断
+            consec_fail = 0
             log.exception("summarize %s 异常", aid)
             status, obj = "degraded", SummaryDegraded(
                 aweme_id=aid, text=f"LLM 调用失败: {str(exc)[:120]}", mode="degraded")
+        else:
+            consec_fail = 0  # 有响应（structured/degraded/refused）即服务存活
         _save(repo, aid, status, obj, t, cfg)
         stats[status] = stats.get(status, 0) + 1
         console.print(f"  [{i}/{len(batch)}] {aid} → {status}")

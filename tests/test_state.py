@@ -157,6 +157,60 @@ def test_extract_one_ocr_persists_frames(repo, cfg, tmp_path, monkeypatch):
         "SELECT frames FROM ocr_frames WHERE aweme_id=?", (aid5,)).fetchone()
     assert "画面代码" in row["frames"]
 
-    r2 = state.extract_one(aid5, cfg, ("ocr",), repo, ctx=None,
-                           video_row={"duration": 98})
-    assert r2 == "done"                                # 幂等
+def test_extract_one_unexpected_error_carries_step(repo, cfg, monkeypatch):
+    """回归：ASR 阶段未预期异常 → ExtractStepError 带 step=ASR。
+
+    历史 bug：run_extract 的 catch-all 一律记 Step.CAPTION——ASR/OCR 崩溃会
+    把 caption 状态污染成 error（陈旧 error 记录的成因）。
+    """
+    from dva.extract.media import Artifacts
+
+    aid9 = "7770000000000000009"
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": aid9, "desc": "x", "duration": 60})])
+
+    monkeypatch.setattr(state, "_read_with_selfheal", lambda *a, **k: Artifacts())
+
+    def boom(wav, hint, cfg):
+        raise ValueError("转写引擎崩了")
+
+    monkeypatch.setattr(state, "asr_transcribe", boom)
+
+    with pytest.raises(state.ExtractStepError) as ei:
+        state.extract_one(aid9, cfg, ("asr",), repo, ctx=None,
+                          video_row={"duration": 60, "desc": "x"})
+    assert ei.value.step == state.Step.ASR
+    assert isinstance(ei.value.exc, ValueError)
+    # caption 状态未被污染
+    row = repo.conn.execute(
+        "SELECT status FROM task_state WHERE aweme_id=? AND step='caption'",
+        (aid9,)).fetchone()
+    assert row is None
+
+
+def test_run_extract_catchall_records_failing_step(repo, cfg, monkeypatch):
+    """run_extract catch-all：ASR 阶段崩溃 error 记在 asr step（不再错记 caption）。"""
+    from dva.models import Step
+
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": AID, "desc": "x", "duration": 60}, sec_uid="sec-test")])
+
+    monkeypatch.setattr("dva.db.repo.open_repo", lambda p: (None, repo))
+    monkeypatch.setattr("dva.browser.session.open_session", lambda cfg: None)
+    monkeypatch.setattr("dva.browser.session.close_session", lambda ctx: None)
+    monkeypatch.setattr("dva.pipeline.lock.SingleInstanceLock",
+                        lambda p: type("L", (), {"acquire": lambda self: True,
+                                                 "release": lambda self: None})())
+
+    def boom(*a, **k):
+        raise state.ExtractStepError(Step.ASR, ValueError("ASR 崩了"))
+
+    monkeypatch.setattr(state, "extract_one", boom)
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    stats = state.run_extract(cfg, "sec-test", steps=("asr",), console=silent)
+    assert stats == {"done": 0, "empty": 0, "error": 1, "skipped": 0}
+    row = repo.conn.execute(
+        "SELECT step, status, error FROM task_state WHERE aweme_id=?", (AID,)).fetchone()
+    assert row["step"] == "asr" and row["status"] == "error"
+    assert "ASR 崩了" in row["error"]

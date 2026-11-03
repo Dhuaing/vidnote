@@ -166,3 +166,62 @@ def test_map_cache_reuse(cfg, monkeypatch, tmp_path):
     ln.build_manual(cfg, "sec-test", console=silent)
     # 第二次：map 走缓存不再调用，只有终稿 1 次
     assert len(fake.calls) == n_first + 1
+
+
+def test_map_cache_corruption_self_heals(cfg, monkeypatch, tmp_path):
+    """回归：map 缓存损坏（半截 JSON）→ 删除重建该批，不再崩全流程。"""
+    import dva.nlp.learn as ln
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    fake = FakeCompletions()
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": fake})()})())
+    monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    ln.build_manual(cfg, "sec-test", console=silent)  # 首跑：落缓存
+    cf = cfg.paths.cache / "learn" / "learn_map_sec-test_r3_1.json"
+    assert cf.exists()
+    cf.write_text('{"markdown": "半截写入', encoding="utf-8")  # 模拟损坏
+
+    path = ln.build_manual(cfg, "sec-test", console=silent)  # 重跑：应重建而非崩
+    assert path.read_text("utf-8").startswith("# 《AI 编程一线实战手册》")
+    # 第二次：map 缓存损坏被重建（重新调用 1 次）+ 终稿 1 次
+    assert len(fake.calls) == 4
+
+
+class FlakyFinalCompletions(FakeCompletions):
+    """终稿调用前 2 次炸（网络抖动），第 3 次成功——验证 _plain 重试。"""
+
+    def __init__(self):
+        super().__init__()
+        self.final_calls = 0
+
+    def create(self, **kw):
+        text = kw["messages"][0]["content"]
+        if "合成一本" in text or "续写" in text:
+            self.final_calls += 1
+            if self.final_calls <= 2:
+                raise RuntimeError("网络抖动")
+        return super().create(**kw)
+
+
+def test_final_call_retries_on_transient_error(cfg, monkeypatch, tmp_path):
+    """回归：终稿（最贵调用）网络抖动 → 3 次退避重试后成功，不再一炸全断。"""
+    import dva.nlp.learn as ln
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    fake = FlakyFinalCompletions()
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": fake})()})())
+    monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
+    monkeypatch.setattr(ln, "_sleep", lambda s: None)
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    path = ln.build_manual(cfg, "sec-test", console=silent)
+    assert path.read_text("utf-8").startswith("# 《AI 编程一线实战手册》")
+    assert fake.final_calls == 3  # 前两次炸 + 第 3 次成功

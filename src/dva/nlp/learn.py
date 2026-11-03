@@ -15,9 +15,14 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from pathlib import Path
 
 log = logging.getLogger("dva.learn")
+
+
+def _sleep(sec: float) -> None:
+    time.sleep(sec)  # 测试注入点
 
 MANUAL_NAME = "AI编程一线实战手册.md"
 # deepseek-flash 最大输出 393k——32k 绰绰有余（终稿约 1.5 万字≈2 万 tok，截断基本绝迹）
@@ -113,8 +118,16 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
     map_notes: list[str] = []
     for bi, batch in enumerate(batches, 1):
         cf = cache / f"learn_map_{sec_uid[:24]}_{rkey}_{bi}.json"
+        cached = None
         if cf.exists():
-            map_notes.append(json.loads(cf.read_text(encoding="utf-8"))["markdown"])
+            try:
+                cached = json.loads(cf.read_text(encoding="utf-8"))["markdown"]
+            except (json.JSONDecodeError, KeyError, OSError) as exc:
+                # 缓存损坏（半截写入/断电）：删除重建，不崩全流程
+                log.warning("learn map 缓存损坏，重建（%s）：%s", cf.name, exc)
+                cf.unlink(missing_ok=True)
+        if cached is not None:
+            map_notes.append(cached)
             console.print(f"map {bi}/{len(batches)} ✓（缓存）")
             continue
         vid_list = "\n".join(
@@ -133,17 +146,36 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
 
     # ---- reduce：两级半程合并 + 终稿纯文本（防 JSON 截断）+ 续写 ----
     def _plain(prompt: str) -> tuple[str, str]:
-        resp = client.o.chat.completions.create(
-            model=cfg.llm_model, messages=[{"role": "user", "content": prompt}],
-            temperature=_TEMPERATURE, max_tokens=_MAX_TOKENS)
-        _record_usage(cfg, cfg.llm_model, getattr(resp, "usage", None), "reduce")
-        return resp.choices[0].message.content or "", resp.choices[0].finish_reason or ""
+        """纯文本直连：3 次指数退避（终稿是最贵调用，网络抖动即全断太亏）。"""
+        last: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = client.o.chat.completions.create(
+                    model=cfg.llm_model, messages=[{"role": "user", "content": prompt}],
+                    temperature=_TEMPERATURE, max_tokens=_MAX_TOKENS)
+                _record_usage(cfg, cfg.llm_model, getattr(resp, "usage", None), "reduce")
+                content = resp.choices[0].message.content or ""
+                reason = resp.choices[0].finish_reason or ""
+                if content.strip():
+                    return content, reason
+                last = RuntimeError(f"空响应（finish={reason}）")
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+            wait = 5 * 2 ** attempt
+            log.warning("learn 终稿调用失败（第 %d 次）：%s —— %ds 后重试",
+                        attempt + 1, last, wait)
+            _sleep(wait)
+        raise RuntimeError(f"learn 终稿调用重试耗尽: {last}") from last
 
     def _merge(parts: list[str], template: str, cache_name: str | None = None, **kw) -> str:
         if cache_name:
             cf = cache / cache_name
             if cf.exists():
-                return cf.read_text(encoding="utf-8")
+                txt = cf.read_text(encoding="utf-8")
+                if len(txt.strip()) >= 200:
+                    return txt
+                log.warning("learn 合并缓存损坏（过短），重建（%s）", cf.name)
+                cf.unlink(missing_ok=True)
         notes = "\n\n---\n\n".join(parts)
         md, reason = _plain(template.format(notes=notes[:_NOTES_CAP], **kw))
         if len(md.strip()) < 200:

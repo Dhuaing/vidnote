@@ -24,7 +24,8 @@ log = logging.getLogger("dva.media")
 _MAX_FRAMES = 30
 _UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36")
-_FFMPEG_DIRS = ("D:/opencode/douyin-video-analyzer/tools/bin",)
+_REPO_ROOT = Path(__file__).resolve().parents[3]  # src/dva/extract/ → 仓库根（源码运行时）
+_FFMPEG_DIRS = (str(_REPO_ROOT / "tools" / "bin"),)
 
 _PTS_RE = re.compile(r"pts_time:(\d+(?:\.\d+)?)")
 
@@ -122,6 +123,13 @@ def _base_cmd(ffmpeg: str, src: str, duration: int) -> list[str]:
     ]
 
 
+def _reset_frames_dir(frames_dir: Path) -> None:
+    """帧目录清残留：上次部分失败留下的旧帧不能混入本次 glob 计数。"""
+    frames_dir.mkdir(exist_ok=True)
+    for old in frames_dir.glob("f_*.jpg"):
+        old.unlink(missing_ok=True)
+
+
 def _run_ffmpeg_direct(ffmpeg, url, duration, out_dir, cfg, aweme_id,
                        need_audio, need_frames, keep_video, timeout) -> Artifacts:
     cmd = _base_cmd(ffmpeg, url, duration)
@@ -133,7 +141,7 @@ def _run_ffmpeg_direct(ffmpeg, url, duration, out_dir, cfg, aweme_id,
         cmd += ["-map", "0:a:0", "-ar", "16000", "-ac", "1", str(wav_path)]
     art = Artifacts(wav=wav_path if need_audio else None)
     if need_frames:
-        frames_dir.mkdir(exist_ok=True)
+        _reset_frames_dir(frames_dir)
         cmd += ["-map", "0:v:0", "-frames:v", str(_MAX_FRAMES),
                 "-vf", f"fps={cfg.ocr_fps}", "-vsync", "vfr",
                 str(frames_dir / "f_%04d.jpg")]
@@ -156,7 +164,7 @@ def _run_ffmpeg_local(ffmpeg, src_mp4: Path, out_dir, cfg, aweme_id,
         cmd += ["-map", "0:a:0", "-ar", "16000", "-ac", "1", str(wav_path)]
     art = Artifacts(wav=wav_path if need_audio else None)
     if need_frames:
-        frames_dir.mkdir(exist_ok=True)
+        _reset_frames_dir(frames_dir)
         cmd += ["-map", "0:v:0", "-frames:v", str(_MAX_FRAMES),
                 "-vf", f"fps={cfg.ocr_fps}", "-vsync", "vfr",
                 str(frames_dir / "f_%04d.jpg")]

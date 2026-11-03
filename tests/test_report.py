@@ -109,3 +109,85 @@ def test_build_report_end_to_end(cfg, monkeypatch, tmp_path):
     assert "报告" in row["report_md"]
     # probe 探针 1 + map 恰 1 批（3 条 < batch 30）+ reduce 1 = 3 次
     assert len(fake.calls) == 3
+
+
+class FlakyMapCompletions(FakeCompletions):
+    """map 第 1 批 3 次重试全炸（LLMSDKFailed），其余批与 reduce 正常。"""
+
+    def __init__(self):
+        super().__init__()
+        self.map_calls = 0
+
+    def create(self, **kw):
+        if "账号分析师" in kw["messages"][0]["content"]:
+            self.map_calls += 1
+            if self.map_calls <= 3:  # 第 1 批：3 次退避重试全失败
+                raise RuntimeError("连接被重置")
+            return FakeResp(json.dumps(MAP_JSON, ensure_ascii=False))
+        return super().create(**kw)
+
+
+class DeadMapCompletions(FakeCompletions):
+    """map 全批炸（LLM 宕机模拟）。"""
+
+    def create(self, **kw):
+        if "账号分析师" in kw["messages"][0]["content"]:
+            raise RuntimeError("连接被重置")
+        return super().create(**kw)
+
+
+def test_build_report_survives_one_failed_batch(cfg, monkeypatch, tmp_path):
+    """回归：单 map 批重试耗尽 → 占位落项，报告带缺口生成（不再炸全报告）。"""
+    import dataclasses
+
+    import dva.nlp.report as rp
+    from dva.nlp import client as cl
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    # 凑 6 条 structured（batch=2 → 3 批）：失败 1/3 批可容忍，>1/3 才中止
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": f"b{i}", "desc": f"视频b{i}", "duration": 60},
+        sec_uid="sec-test") for i in range(5)])
+    for i in range(5):
+        repo.set_summary(f"b{i}", type("S", (), {
+            "theme": "美食", "content_type": "教程", "one_liner": "x",
+            "key_points": "[]", "entities": "[]", "hook_analysis": ""})(),
+            "m", status="structured")
+    fake = FlakyMapCompletions()
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": fake})()})())
+    monkeypatch.setattr(rp, "_open_repo", lambda path: (None, repo))
+    monkeypatch.setattr(cl, "_sleep", lambda s: None)
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    path = rp.build_report(dataclasses.replace(cfg, llm_batch=2), "sec-test",
+                           console=silent)
+    assert path.exists()
+    # 失败批的占位说明进入了 reduce 输入
+    reduce_call = next(c for c in fake.calls if "诊断顾问" in c["messages"][0]["content"])
+    assert "本批归纳失败" in reduce_call["messages"][1]["content"]
+    assert fake.map_calls == 5  # 第 1 批 3 次重试 + 第 2、3 批各 1 次成功
+
+
+def test_build_report_aborts_when_all_batches_fail(cfg, monkeypatch, tmp_path):
+    """全部 map 批失败 → 明确中止（不产出全缺口报告）。"""
+    import dataclasses
+
+    import dva.nlp.report as rp
+    from dva.nlp import client as cl
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    fake = DeadMapCompletions()
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": fake})()})())
+    monkeypatch.setattr(rp, "_open_repo", lambda path: (None, repo))
+    monkeypatch.setattr(cl, "_sleep", lambda s: None)
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    with pytest.raises(RuntimeError, match="中止报告生成"):
+        rp.build_report(dataclasses.replace(cfg, llm_batch=1), "sec-test",
+                        console=silent)

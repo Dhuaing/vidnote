@@ -280,6 +280,65 @@ def test_run_summarize_persists_and_idempotent(cfg, monkeypatch, tmp_path):
     assert len(summarize_calls) == 1                         # 第二次未触 LLM
 
 
+def test_run_summarize_breaker_trips(cfg, monkeypatch, tmp_path):
+    """回归：连续 5 条 LLMSDKFailed → 熔断中止本轮（LLM 宕机时不再白烧重试）。"""
+    import dva.nlp.summarize as sz
+    from dva.nlp.client import LLMSDKFailed
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": f"a{i}", "desc": "标题"}, sec_uid="sec-test") for i in range(7)])
+    for i in range(7):
+        repo.set_transcript(Transcript(aweme_id=f"a{i}", source="asr", full_text="口播全文"))
+
+    calls = {"n": 0}
+
+    def boom(*a, **k):
+        calls["n"] += 1
+        raise LLMSDKFailed("重试耗尽")
+
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI",
+                        lambda **kw: FakeOpenAI([FakeResp('{"ok": true}')]))  # 探针应答
+    monkeypatch.setattr(sz, "summarize_video", boom)
+    monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
+    monkeypatch.setattr(sz, "_sleep", lambda s: None)
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    r = sz.run_summarize(cfg, "sec-test", console=silent)
+    assert calls["n"] == sz._BREAKER_TRIP          # 第 6、7 条不再触 LLM
+    assert r["degraded"] == sz._BREAKER_TRIP
+    assert not repo.summary_status("a5")           # 熔断点之后的条目未动（重跑续传）
+
+
+def test_run_summarize_breaker_resets_on_success(cfg, monkeypatch, tmp_path):
+    """间歇性失败（炸→好→炸→好）不熔断：有响应即服务存活，计数归零。"""
+    import dva.nlp.summarize as sz
+    from dva.models import VideoSummary
+    from dva.nlp.client import LLMSDKFailed
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": f"a{i}", "desc": "标题"}, sec_uid="sec-test") for i in range(4)])
+    for i in range(4):
+        repo.set_transcript(Transcript(aweme_id=f"a{i}", source="asr", full_text="口播全文"))
+
+    good = VideoSummary(theme="t", content_type="c", one_liner="o",
+                        key_points=["k"], entities=[], hook_analysis="h")
+    seq = [LLMSDKFailed("x"), ("structured", good),
+           LLMSDKFailed("x"), ("structured", good)]
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI",
+                        lambda **kw: FakeOpenAI([FakeResp('{"ok": true}')]))  # 探针应答
+    monkeypatch.setattr(sz, "summarize_video", lambda *a, **k: seq.pop(0))
+    monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
+    monkeypatch.setattr(sz, "_sleep", lambda s: None)
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    r = sz.run_summarize(cfg, "sec-test", console=silent)
+    assert r["structured"] == 2 and r["degraded"] == 2  # 4 条全部处理，未熔断
+
+
 # ---- 用量记账（P9/P13）-----------------------------------------------------
 
 class _Usage:

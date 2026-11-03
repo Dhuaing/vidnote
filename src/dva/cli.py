@@ -14,8 +14,9 @@ app = typer.Typer(rich_markup_mode="rich", no_args_is_help=True,
                   help="抖音博主视频内容提取与总结工具")
 console = Console()
 
+_REPO_ROOT = Path(__file__).resolve().parents[2]  # src/dva/cli.py → 仓库根（源码运行时）
 _FFMPEG_DIRS = [
-    "D:/opencode/douyin-video-analyzer/tools/bin",  # 本次安装的兜底位
+    str(_REPO_ROOT / "tools" / "bin"),  # 仓库内兜底位；pip 装包时路径不存在，走 PATH
 ]
 _CHROME_CANDIDATES = [
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -367,7 +368,10 @@ def retry(target: str, step: str = typer.Option("", "--step", help="只重置指
 @app.command()
 def clean(what: str = typer.Argument("media", help="media | cache | all"),
           yes: bool = typer.Option(False, "--yes", help="免确认")) -> None:
-    """清理产物（T7.2）：media=wav/帧, cache=detail/模型缓存。不动数据库。"""
+    """清理产物（T7.2）：media=wav/帧, cache=detail/模型缓存。不动数据库。
+
+    记账账本 llm_usage.jsonl 永不清理（删了用量/成本统计就没了）。
+    """
     import shutil
     from dva.config import load_config
 
@@ -381,8 +385,25 @@ def clean(what: str = typer.Argument("media", help="media | cache | all"),
         console.print(f"[yellow]将删除：{targets[what]}——加 --yes 确认[/yellow]")
         raise typer.Exit(0)
     for d in targets[what]:
-        shutil.rmtree(d, ignore_errors=True)
+        keep = ("llm_usage.jsonl",) if d == cfg.paths.cache else ()
+        _clean_dir(d, keep)
         console.print(f"[green]已清理 {d}[/green]")
+
+
+def _clean_dir(d: Path, keep: tuple[str, ...] = ()) -> None:
+    """清空目录内容（keep 中的文件名保留）；目录不存在等价 no-op。
+
+    比 rmtree 更稳：cache 目录里混着不该删的账本文件。
+    """
+    if not d.exists():
+        return
+    for item in d.iterdir():
+        if item.name in keep:
+            continue
+        if item.is_dir():
+            shutil.rmtree(item, ignore_errors=True)
+        else:
+            item.unlink(missing_ok=True)
 
 
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:

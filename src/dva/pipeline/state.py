@@ -21,6 +21,20 @@ from dva.models import Segment, Step
 log = logging.getLogger("dva.state")
 
 _KNOWN_STEPS = ("captions", "asr", "ocr")
+_STEP_OF = {"captions": Step.CAPTION, "asr": Step.ASR, "ocr": Step.OCR}
+
+
+class ExtractStepError(RuntimeError):
+    """extract_one 未预期异常（携带出错时的 step，外层 catch-all 才能记对工序）。
+
+    历史 bug：run_extract 的 catch-all 一律记 Step.CAPTION——ASR/OCR 阶段崩溃
+    会把 caption 状态污染成 error（陈旧 error 的成因），重试范围随之失真。
+    """
+
+    def __init__(self, step: Step | None, exc: Exception):
+        self.step = step
+        self.exc = exc
+        super().__init__(f"step={step.value if step else '未知'}: {exc}")
 
 
 def _read_with_selfheal(aweme_id: str, cfg, repo, ctx, row: dict,
@@ -82,76 +96,84 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
       download_gallery → run_gallery_ocr（T5.3，无音轨不抽帧）。
     """
     result = "skipped"
-    for step in steps:
-        if step == "captions":
-            if not repo.pending([aweme_id], Step.CAPTION):
-                result = "done"  # 幂等：已处理
+    cur: Step | None = None
+    try:
+        for step in steps:
+            if step not in _STEP_OF:
+                log.warning("未知 step=%s，忽略", step)
                 continue
-            try:
-                detail = get_detail(ctx, aweme_id, cfg, repo)
-            except SelfHealExhausted as exc:
-                repo.update_task(aweme_id, Step.CAPTION, "error", str(exc)[:300])
-                return "error"
-            t = extract_caption_if_any(ctx, detail, cfg.paths.cache / "srt", aweme_id)
-            if t is not None:
-                repo.set_transcript(t)
-                repo.update_task(aweme_id, Step.CAPTION, "done")
-                result = "done"
-            else:
-                # 字幕动作完成但无产出 → empty（ASR 兜底属于 T4 的 asr step）
-                repo.update_task(aweme_id, Step.CAPTION, "empty", "无字幕")
-                result = "empty"
-        elif step == "asr":
-            if not repo.pending([aweme_id], Step.ASR):
-                result = "done"
-                continue
-            if repo.get_transcript(aweme_id):  # 字幕已命中 → ASR 无需
-                repo.update_task(aweme_id, Step.ASR, "done", "字幕已命中，跳过 ASR")
-                result = "done"
-                continue
-            row = video_row or {}
-            if int(row.get("aweme_type") or 0) == 68:  # 图集：无音轨（T5.3）
-                repo.update_task(aweme_id, Step.ASR, "done", "图集无音轨，跳过 ASR")
-                result = "done"
-                continue
-            wav = cfg.paths.media / f"{aweme_id}.wav"
-            if not wav.exists():
-                art = _read_with_selfheal(aweme_id, cfg, repo, ctx, row,
-                                          need_audio=True, need_frames=False)
-                if art is None:
-                    repo.update_task(aweme_id, Step.ASR, "error", "无可播放地址")
+            cur = _STEP_OF[step]
+            if step == "captions":
+                if not repo.pending([aweme_id], Step.CAPTION):
+                    result = "done"  # 幂等：已处理
+                    continue
+                try:
+                    detail = get_detail(ctx, aweme_id, cfg, repo)
+                except SelfHealExhausted as exc:
+                    repo.update_task(aweme_id, Step.CAPTION, "error", str(exc)[:300])
                     return "error"
-            t = asr_transcribe(wav, str(row.get("desc") or ""), cfg)
-            t.aweme_id = aweme_id
-            repo.set_transcript(t)
-            ok = bool(t.full_text)
-            repo.update_task(aweme_id, Step.ASR, "done" if ok else "empty",
-                             "" if ok else "ASR 空结果")
-            result = "done" if ok else "empty"
-        elif step == "ocr":
-            if not repo.pending([aweme_id], Step.OCR):
-                result = "done"
-                continue
-            row = video_row or {}
-            if int(row.get("aweme_type") or 0) == 68:  # 图集：直接下载原图 OCR（T5.3）
-                r = _gallery_ocr(aweme_id, cfg, repo, ctx)
-                result = r
-                continue
-            art = _read_with_selfheal(aweme_id, cfg, repo, ctx, row,
-                                      need_audio=False, need_frames=True)
-            if art is None:
-                repo.update_task(aweme_id, Step.OCR, "error", "无可播放地址")
-                return "error"
-            t = repo.get_transcript(aweme_id) or {}
-            segs = [Segment(**s) for s in (t.get("segments") or [])]
-            ocr_list = ocr_run(art.frames, str(t.get("full_text") or ""), segs, cfg)
-            repo.set_ocr(aweme_id, ocr_list)
-            ok = bool(ocr_list)
-            repo.update_task(aweme_id, Step.OCR, "done" if ok else "empty",
-                             "" if ok else "OCR 空结果")
-            result = "done" if ok else "empty"
-        else:
-            log.warning("未知 step=%s，忽略", step)
+                t = extract_caption_if_any(ctx, detail, cfg.paths.cache / "srt", aweme_id)
+                if t is not None:
+                    repo.set_transcript(t)
+                    repo.update_task(aweme_id, Step.CAPTION, "done")
+                    result = "done"
+                else:
+                    # 字幕动作完成但无产出 → empty（ASR 兜底属于 T4 的 asr step）
+                    repo.update_task(aweme_id, Step.CAPTION, "empty", "无字幕")
+                    result = "empty"
+            elif step == "asr":
+                if not repo.pending([aweme_id], Step.ASR):
+                    result = "done"
+                    continue
+                if repo.get_transcript(aweme_id):  # 字幕已命中 → ASR 无需
+                    repo.update_task(aweme_id, Step.ASR, "done", "字幕已命中，跳过 ASR")
+                    result = "done"
+                    continue
+                row = video_row or {}
+                if int(row.get("aweme_type") or 0) == 68:  # 图集：无音轨（T5.3）
+                    repo.update_task(aweme_id, Step.ASR, "done", "图集无音轨，跳过 ASR")
+                    result = "done"
+                    continue
+                wav = cfg.paths.media / f"{aweme_id}.wav"
+                if not wav.exists():
+                    art = _read_with_selfheal(aweme_id, cfg, repo, ctx, row,
+                                              need_audio=True, need_frames=False)
+                    if art is None:
+                        repo.update_task(aweme_id, Step.ASR, "error", "无可播放地址")
+                        return "error"
+                t = asr_transcribe(wav, str(row.get("desc") or ""), cfg)
+                t.aweme_id = aweme_id
+                repo.set_transcript(t)
+                ok = bool(t.full_text)
+                repo.update_task(aweme_id, Step.ASR, "done" if ok else "empty",
+                                 "" if ok else "ASR 空结果")
+                result = "done" if ok else "empty"
+            elif step == "ocr":
+                if not repo.pending([aweme_id], Step.OCR):
+                    result = "done"
+                    continue
+                row = video_row or {}
+                if int(row.get("aweme_type") or 0) == 68:  # 图集：直接下载原图 OCR（T5.3）
+                    r = _gallery_ocr(aweme_id, cfg, repo, ctx)
+                    result = r
+                    continue
+                art = _read_with_selfheal(aweme_id, cfg, repo, ctx, row,
+                                          need_audio=False, need_frames=True)
+                if art is None:
+                    repo.update_task(aweme_id, Step.OCR, "error", "无可播放地址")
+                    return "error"
+                t = repo.get_transcript(aweme_id) or {}
+                segs = [Segment(**s) for s in (t.get("segments") or [])]
+                ocr_list = ocr_run(art.frames, str(t.get("full_text") or ""), segs, cfg)
+                repo.set_ocr(aweme_id, ocr_list)
+                ok = bool(ocr_list)
+                repo.update_task(aweme_id, Step.OCR, "done" if ok else "empty",
+                                 "" if ok else "OCR 空结果")
+                result = "done" if ok else "empty"
+    except ExtractStepError:
+        raise
+    except Exception as exc:  # noqa: BLE001 —— 包装 step 信息后上抛（外层记对工序）
+        raise ExtractStepError(cur, exc) from exc
     return result
 
 
@@ -187,7 +209,13 @@ def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
             aid = v["aweme_id"]
             try:
                 r = extract_one(aid, cfg, steps, repo, ctx, video_row=v)
-            except Exception as exc:  # noqa: BLE001 —— 单条失败不阻断（B.10 容错约定）
+            except ExtractStepError as exc:  # noqa: BLE001 —— 单条失败不阻断（B.10 容错约定）
+                log.exception("extract_one %s 异常", aid)
+                # 记到实际出错的 step（历史 bug：一律记 CAPTION，污染重试范围）
+                repo.update_task(aid, exc.step or Step.CAPTION,
+                                 "error", str(exc.exc)[:300])
+                r = "error"
+            except Exception as exc:  # noqa: BLE001 —— extract_one 之外的意外（理论到不了）
                 log.exception("extract_one %s 异常", aid)
                 repo.update_task(aid, Step.CAPTION, "error", str(exc)[:300])
                 r = "error"

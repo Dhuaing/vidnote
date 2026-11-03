@@ -54,3 +54,23 @@ def test_artifacts_validate_rejects_missing():
 
     with pytest.raises(MediaError):
         _validate(art)  # 零产物
+
+
+def test_reset_frames_dir_clears_stale_frames(tmp_path):
+    """回归：抽帧前清残留——上次部分失败的旧帧不能混入本次 glob 计数。"""
+    from dva.extract.media import _reset_frames_dir
+
+    frames_dir = tmp_path / "a1_frames"
+    frames_dir.mkdir()
+    stale = frames_dir / "f_0006.jpg"
+    stale.write_bytes(b"old")
+    keep = frames_dir / "other.txt"  # 非 f_*.jpg 不动
+    keep.write_text("x", encoding="utf-8")
+
+    _reset_frames_dir(frames_dir)    # 已存在的目录：只清帧
+
+    assert not stale.exists()
+    assert keep.exists()
+    assert frames_dir.exists()       # 目录保留
+
+    _reset_frames_dir(frames_dir)    # 再次调用（目录已在）等价 mkdir(exist_ok=True)
