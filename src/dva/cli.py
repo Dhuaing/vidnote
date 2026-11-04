@@ -406,6 +406,28 @@ def _clean_dir(d: Path, keep: tuple[str, ...] = ()) -> None:
             item.unlink(missing_ok=True)
 
 
+@app.command()
+def retro(days: int = typer.Option(7, help="LLM 用量统计窗口（天）")) -> None:
+    """体检报告：聚合错误/降级/成本/体积 → docs/迭代简报/（AI 飞轮工单来源）。"""
+    from dva.config import load_config
+    from dva.retro import build_retro
+
+    build_retro(load_config(), days=days, console=console)
+
+
+@app.command("eval")
+def eval_cmd(size: int = typer.Option(15, help="金标准集规模")) -> None:
+    """金标准回归：改提示词/模型后跑——structured 率不劣化才许提交（真实 LLM 调用）。"""
+    from dva.config import load_config
+    from dva.evals import run_eval
+
+    out = run_eval(load_config(), size=size, console=console)
+    d = out.get("delta_structured_rate")
+    if d is not None and d < 0:
+        console.print("[red]structured 率劣化——提交前先修[/red]")
+        raise typer.Exit(1)
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")
