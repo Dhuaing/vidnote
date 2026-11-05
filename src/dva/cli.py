@@ -407,6 +407,17 @@ def _clean_dir(d: Path, keep: tuple[str, ...] = ()) -> None:
 
 
 @app.command()
+def probe() -> None:
+    """依赖活体体检：net/拦截/契约/ASR/OCR/LLM 逐层冒烟——坏了知道坏在哪层。"""
+    from dva.config import load_config
+    from dva.probe import run_probe
+
+    out = run_probe(load_config(), console=console)
+    if out["any_fail"]:
+        raise typer.Exit(1)
+
+
+@app.command()
 def retro(days: int = typer.Option(7, help="LLM 用量统计窗口（天）")) -> None:
     """体检报告：聚合错误/降级/成本/体积 → docs/迭代简报/（AI 飞轮工单来源）。"""
     from dva.config import load_config

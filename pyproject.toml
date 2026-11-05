@@ -4,25 +4,29 @@ version = "0.1.0"
 description = "抖音博主视频内容提取与总结工具"
 requires-python = ">=3.11"
 dependencies = [
-  "playwright>=1.40",
-  "playwright-stealth>=2.0",
-  "pydantic>=2",
-  "typer>=0.12",
-  "rich>=13",
-  "tenacity>=8",
-  "jinja2>=3.1",
-  "openai>=1",
-  "faster-whisper>=1.0",
-  "rapidocr>=2.0",
-  "onnxruntime>=1.19",
-  "opencv-python-headless>=4.9",
-  "pillow>=10",
-  "imagehash>=4.3",
+  # 版本策略（docs/迭代流程.md P1）：实测过的版本区间，上限 = 次大版本——
+  # 升级是显式动作（改区间 → CI 全绿 → 提交），杜绝被动升级断环境
+  # （教训：av 19 移除 metadata_errors 曾撞断 faster-whisper 解码）。
+  # 已验证组合快照见 requirements.lock.txt。
+  "playwright>=1.64,<2",
+  "playwright-stealth>=2.0.3,<3",
+  "pydantic>=2.14,<3",
+  "typer>=0.27,<1",
+  "rich>=15,<16",
+  "tenacity>=9,<10",
+  "jinja2>=3.1,<4",
+  "openai>=3.40,<4",
+  "faster-whisper>=1.2,<2",
+  "rapidocr>=3.10,<4",
+  "onnxruntime>=1.31,<2",
+  "opencv-python-headless>=5.0,<6",
+  "pillow>=13,<14",
+  "imagehash>=4.3,<5",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
-ui = ["fastapi>=0.115", "uvicorn>=0.30"]
+ui = ["fastapi>=0.162", "uvicorn>=0.54"]
 
 [project.scripts]
 dva = "dva.cli:main"

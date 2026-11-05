@@ -68,9 +68,14 @@ def _dir_stats(p: Path) -> tuple[int, float]:
     return n, round(total / 2**20, 1)
 
 
-def _suggestions(task_counts: dict, sum_counts: dict, wav: tuple, usage: dict) -> list[str]:
+def _suggestions(task_counts: dict, sum_counts: dict, wav: tuple, usage: dict,
+                 probe: dict | None = None) -> list[str]:
     """规则化建议工单：每条可执行、带命令。"""
     out: list[str] = []
+    if probe and any(d["status"] == "fail" for d in probe["layers"].values()):
+        bad = sorted(k for k, d in probe["layers"].items() if d["status"] == "fail")
+        out.append(f"[P0] 依赖体检有失败层（{', '.join(bad)}）——先 `dva probe` 看明细"
+                   "定位，别急着跑批")
     n_err = sum(n for (step, st), n in task_counts.items() if st == "error")
     if n_err:
         steps = sorted({step for (step, st), n in task_counts.items()
@@ -133,7 +138,14 @@ def build_retro(cfg, days: int = 7, console=None) -> Path:
         if (cfg.paths.cache / "learn").exists() else 0
 
     wav = (wav_n, wav_mb)
-    tips = _suggestions(task_counts, sum_counts, wav, usage)
+    probe = None
+    probe_path = cfg.paths.data / "probe-latest.json"
+    if probe_path.exists():
+        try:
+            probe = json.loads(probe_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            log.warning("probe-latest.json 损坏，简报跳过依赖体检节")
+    tips = _suggestions(task_counts, sum_counts, wav, usage, probe)
 
     # ---- 组装 markdown ----
     L: list[str] = []
@@ -172,6 +184,14 @@ def build_retro(cfg, days: int = 7, console=None) -> Path:
     L.append("\n## 数据体积\n")
     L.append(f"- media：{media_n} 文件 / {media_mb} MB（其中 wav {wav_n} 个 / {wav_mb} MB）")
     L.append(f"- cache：detail {detail_n} 个 / learn {learn_n} 个")
+    if probe:
+        from datetime import datetime as _dt
+
+        L.append("\n## 依赖体检（最近一次 dva probe）\n")
+        L.append(f"时间：{_dt.fromtimestamp(probe['ts']).strftime('%Y-%m-%d %H:%M')}\n")
+        for layer, d in probe["layers"].items():
+            mark = {"ok": "✅", "fail": "❌", "skip": "⚠️ 跳过"}.get(d["status"], d["status"])
+            L.append(f"- {mark} **{layer}**：{d['msg']}")
     L.append("\n---\n\n*本报告由 `dva retro` 自动生成——只诊断不动手，工单执行由人/AI 决定。*")
 
     # ---- 落盘：仓库 docs 优先（进 git），否则 data ----
