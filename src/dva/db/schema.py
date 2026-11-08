@@ -56,11 +56,7 @@ CREATE TABLE IF NOT EXISTS summaries (
   created_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS blogger_reports (
-  sec_uid TEXT, generated_at TEXT, model TEXT,
-  video_total INTEGER, report_md TEXT, report_path TEXT,
-  PRIMARY KEY (sec_uid, generated_at)
-);
+-- blogger_reports 已移除（2026-11-08：账号级报告不再是需求——旧库残留表无害，不迁移）
 
 CREATE TABLE IF NOT EXISTS learn_manuals (
   sec_uid TEXT, generated_at TEXT, model TEXT,

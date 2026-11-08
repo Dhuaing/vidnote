@@ -27,7 +27,6 @@ class Step(str, Enum):
     ASR = "asr"
     OCR = "ocr"
     SUMMARY = "summary"
-    REPORT = "report"
 
 
 class Segment(BaseModel):

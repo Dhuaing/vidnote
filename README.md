@@ -1,7 +1,7 @@
 # 抖音博主视频分析工具（dva）
 
 输入博主主页链接，自动采集其全部公开视频，提取内容（字幕/语音转写/画面 OCR），
-用大模型逐条总结，最终产出一份账号级 Markdown 分析报告。
+用大模型逐条结构化总结，并可将一位博主的全部内容合成为一本流程化学习手册。
 
 > 仅限个人学习研究使用，请勿二次分发采集内容；请遵守目标平台服务条款，
 > 频控参数保持默认（人手速级），不要压低。
@@ -16,7 +16,7 @@ dva run "博主主页/sec_uid"
   │    asr       无字幕 → ffmpeg 读流(仅音频) → faster-whisper 转写
   │    ocr       fps 抽帧 → RapidOCR → pHash 去重合并；图集帖(aweme_type=68)直接下载原图 OCR
   ├─ summarize   逐条 LLM 结构化摘要（DeepSeek 等 OpenAI 兼容接口）
-  └─ report      map-reduce 账号级报告（数字全部本地 SQL 生成注入，模型禁止估算）
+  └─ learn       map-reduce 合成学习手册（学习者视角：全科材料按章节组织，条目带视频来源）
 ```
 
 CLI 是薄壳，核心逻辑在 `src/dva/` 各模块，可直接 import 作库用。
@@ -48,10 +48,9 @@ dva discover "https://www.douyin.com/user/MS4wLjAB..."
 # ③ 提取内容：字幕 + ASR + OCR（--steps 可只跑部分；已 done 的自动跳过）
 dva extract "sec_uid" --steps "captions,asr,ocr"
 
-# ④ LLM 摘要 + 报告 + 实战手册（需要 DVA_LLM_KEY）
+# ④ LLM 摘要 + 实战手册（需要 DVA_LLM_KEY）
 $env:DVA_LLM_KEY='sk-...'
 dva summarize "sec_uid"          # 已 structured 的幂等跳过
-dva report "sec_uid"             # → data/reports/<sec[:24]>/latest.md（账号诊断视角）
 dva learn "sec_uid"              # → AI编程一线实战手册.md（学习者视角：设计经验/问题→解法/个人判断）
 
 # 或者一条龙（无 key 时自动止步于 extract）

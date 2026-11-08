@@ -263,7 +263,7 @@ def usage() -> None:
 
     s = usage_summary(load_config())
     if not s["rows"]:
-        console.print("[yellow]暂无用量记录（跑过 summarize/report 后会有）[/yellow]")
+        console.print("[yellow]暂无用量记录（跑过 summarize 后会有）[/yellow]")
         return
     for r in s["rows"]:
         console.print(f"  {r['model']} / {r['purpose']}: {r['calls']} 次 "
@@ -273,18 +273,6 @@ def usage() -> None:
                   f"in={s['total_prompt']}（缓存命中 {s['total_cache_hit']}）"
                   f" out={s['total_completion']} tokens / "
                   f"估算 ≈¥{s['total_cost_yuan']}[/bold]")
-
-
-@app.command()
-def report(target: str) -> None:
-    """账号级 Markdown 报告（T7.1）：map-reduce + 本地统计表注入。需要 DVA_LLM_KEY。"""
-    from dva.browser.profile import resolve_target
-    from dva.config import load_config
-    from dva.nlp.report import build_report
-
-    cfg = load_config()
-    sec_uid = resolve_target(target)
-    build_report(cfg, sec_uid, console=console)
 
 
 @app.command()
@@ -309,7 +297,7 @@ def run(
     limit: int = typer.Option(0, "--limit", help="extract/summarize 处理条数（0=全部）"),
     skip_ocr: bool = typer.Option(False, "--skip-ocr", help="跳过 OCR 通道"),
 ) -> None:
-    """一条龙（T7.2）：discover → extract → summarize → report。
+    """一条龙（T7.2）：discover → extract → summarize。
 
     无 DVA_LLM_KEY 时自动止步于 extract（前两步不需要 key）。
     """
@@ -330,14 +318,11 @@ def run(
 
     if not os.environ.get("DVA_LLM_KEY"):
         console.print("[yellow]DVA_LLM_KEY 未设置——止步于 extract；"
-                      "设置后运行 dva summarize / dva report 补完[/yellow]")
+                      "设置后运行 dva summarize 补完[/yellow]")
         return
     from dva.nlp.summarize import run_summarize
 
     run_summarize(cfg, sec_uid, video_limit=limit, console=console)
-    from dva.nlp.report import build_report
-
-    build_report(cfg, sec_uid, console=console)
 
 
 @app.command()

@@ -138,7 +138,7 @@ def test_query_endpoints(client):
     assert st["video_total"] == 2
     vids = c.get("/api/bloggers/sec-test/videos").json()
     assert vids[0]["aweme_id"] == "a1" and vids[0]["digg_count"] == 99  # digg 降序
-    assert c.get("/api/bloggers/sec-test/report").status_code == 404
+    assert c.get("/api/bloggers/sec-test/report").status_code == 404  # report 已移除：路由不存在
     assert c.get("/api/jobs/j999").status_code == 404
 
 

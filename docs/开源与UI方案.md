@@ -11,10 +11,10 @@
 
 | 缝 | 位置 | UI 怎么用 |
 |---|---|---|
-| 命令=库函数 | CLI 是薄壳：`run_extract` / `run_summarize` / `build_report` / `discover` | HTTP 路由直接转发，零业务逻辑重复 |
+| 命令=库函数 | CLI 是薄壳：`run_extract` / `run_summarize` / `build_manual` / `discover` | HTTP 路由直接转发，零业务逻辑重复 |
 | console 注入点 | 所有长任务接受 `console` 参数 | 传"写队列的假 console"→ 进度行进事件流 |
 | 进度存储 | `task_state` 表 + `status_stats()` | UI 轮询此表拿实时进度（WAL 允许边跑边读，已实测） |
-| 图表数据 | `stats_for_report()` / `usage_summary()` | 纯 dict，直接 JSON 化 |
+| 图表数据 | `status_stats()` / `usage_summary()`（原 stats_for_report 随报告移除） | 纯 dict，直接 JSON 化 |
 | 防呆 | `.dva.lock` 单实例锁 + 全链路幂等 | UI 重复触发安全，续跑无损 |
 
 ### 1.2 缺的（本方案要补的）
@@ -89,12 +89,12 @@ MVP 先行的理由：接口层（api.py）两档完全一致；前端壳可无�
 POST /api/bloggers            {target}            → discover（job）
 POST /api/extract             {sec_uid, steps, parallel} → job
 POST /api/summarize           {sec_uid, video_limit}     → job
-POST /api/report              {sec_uid}                  → job
+POST /api/learn               {sec_uid}                  → job   （原 /api/report 已移除）
 GET  /api/jobs/{job_id}                           → {status, done, lines[]}
 GET  /api/bloggers                                 → 列表（含进度摘要）
 GET  /api/bloggers/{sec_uid}/status                → status_stats
 GET  /api/bloggers/{sec_uid}/videos                → 列表+摘要状态（分页）
-GET  /api/bloggers/{sec_uid}/report                → 最新报告 md
+GET  /api/bloggers/{sec_uid}/learn                 → 最新手册 md   （原 report 已移除）
 GET  /api/usage                                    → token/成本
 ```
 
@@ -116,9 +116,9 @@ JOBS: dict[str, Job] = {}   # job_id → {thread, console_buffer, status}
 
 ```
 [博主输入框 + 一条龙按钮]
-[进度卡：采集 370 | 字幕 0 | ASR 370 | OCR 8 | 摘要 6 | 报告 1]   ← 轮询 status
+[进度卡：采集 370 | 字幕 0 | ASR 370 | OCR 8 | 摘要 6]          ← 轮询 status
 [视频表：标题 | 主题 | 一句话 | 赞 | 摘要状态]                    ← videos
-[报告 Tab：latest.md 渲染]  [成本 Tab：dva usage]
+[手册 Tab：learn 手册渲染]  [成本 Tab：dva usage]
 ```
 
 ### 3.5 任务拆解

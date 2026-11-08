@@ -5,6 +5,15 @@
 
 ## [Unreleased]
 
+### Removed
+
+- **账号级汇总报告整体移除**（2026-11-08 需求变更，用户拍板）：账号诊断视图不是需求终点，
+  真正终点是把博主零散内容串成一条流程化学习主线。删除 `dva report` 命令、
+  `nlp/report.py`、`report/` 渲染包、API 两端点、`blogger_reports` 建表、
+  `Step.REPORT`、`llm_model_report` 配置；`dva run` 终点改为 summarize。
+  Map-Reduce 机制由 `dva learn`（学习手册）继承沿用；git 历史（0.1.0）可恢复。
+  pytest 132 → 127（随删 5 个报告测试）。
+
 ## [0.1.0] - 2026-10-30
 
 首个公开版本。核心为 Python 库（`import dva`），CLI / HTTP API / 本地 UI 三种薄壳任选。
