@@ -26,13 +26,17 @@ class Paths:
 
 @dataclass(frozen=True)
 class Config:
-    # llm
+    # llm（全局默认 = summarize 等日常用途；learn 有独立覆盖，见下）
     llm_base_url: str
     llm_model: str
     llm_batch: int
     llm_price_hit: float  # ¥/M 缓存命中输入；0 = 自动按 DeepSeek flash 时段牌价
     llm_price_in: float   # ¥/M 缓存未命中输入；0 = 自动
     llm_price_out: float  # ¥/M 输出；0 = 自动
+    # learn 独立后端覆盖（2026-11-16 分层）：map/reduce 对提炼质量敏感，
+    # 免费小模型实测不合格——默认仍 deepseek-flash；空 base_url_learn = 沿用 base_url
+    llm_base_url_learn: str
+    llm_model_learn: str
     # limits / freq
     max_videos_per_run: int
     max_collect_seconds: int
@@ -55,6 +59,7 @@ DEFAULTS: dict[str, dict] = {
     # deepseek-chat 是平台兼容别名（实际路由 DeepSeek-V4.1-Flash）——2026-10 起 /models
     # 只暴露 deepseek-flash 与 deepseek-v4-pro，显式写新名，避免别名将来被移除
     "llm": {"base_url": "https://api.deepseek.com/v1", "model": "deepseek-flash",
+            "base_url_learn": "", "model_learn": "deepseek-flash",
             "batch": 30,
             "price_hit": 0.0, "price_in": 0.0, "price_out": 0.0},
     "limits": {"max_videos_per_run": 100, "max_collect_seconds": 300},
@@ -91,6 +96,8 @@ def load_config(root: Path | None = None) -> Config:
     return Config(
         llm_base_url=merged["llm"]["base_url"],
         llm_model=merged["llm"]["model"],
+        llm_base_url_learn=merged["llm"]["base_url_learn"],
+        llm_model_learn=merged["llm"]["model_learn"],
         llm_batch=int(merged["llm"]["batch"]),
         llm_price_hit=float(merged["llm"]["price_hit"]),
         llm_price_in=float(merged["llm"]["price_in"]),
@@ -110,8 +117,12 @@ def load_config(root: Path | None = None) -> Config:
     )
 
 
-def require_llm_key() -> str:
-    key = os.environ.get("DVA_LLM_KEY", "")
+def require_llm_key(env: str = "DVA_LLM_KEY") -> str:
+    """指定用途的 key：优先读 env（如 DVA_LLM_KEY_LEARN），缺省回落 DVA_LLM_KEY。
+
+    分层后端时 learn 可用不同供应商的 key；只跑一个后端则只需设 DVA_LLM_KEY。
+    """
+    key = os.environ.get(env, "") or os.environ.get("DVA_LLM_KEY", "")
     if not key:
-        raise RuntimeError("环境变量 DVA_LLM_KEY 未设置（LLM 功能需要；其他工序不受影响）")
+        raise RuntimeError(f"环境变量 {env} 未设置（LLM 功能需要；其他工序不受影响）")
     return key

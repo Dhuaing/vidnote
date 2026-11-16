@@ -67,8 +67,9 @@ dva run "sec_uid"
 ```toml
 [llm]
 base_url = "https://api.deepseek.com/v1"   # 任意 OpenAI 兼容接口
-model = "deepseek-chat"                     # 逐条摘要
-model_report = "deepseek-chat"              # 报告 map-reduce
+model = "deepseek-flash"                    # 逐条摘要（日常 LLM 用途）
+base_url_learn = ""                         # learn 手册合成独立后端（空 = 沿用 base_url）
+model_learn = "deepseek-flash"              # learn 对提炼质量敏感，默认不走免费小模型
 
 [asr]
 model = "small"     # faster-whisper 档位；medium 更准但约慢一倍
@@ -83,7 +84,10 @@ scroll_delay = [3.0, 8.0]   # 主页滚动间隔（秒，随机区间）
 detail_delay = [1.0, 3.0]   # detail 请求间隔
 ```
 
-API key 只走环境变量 `DVA_LLM_KEY`，不落文件、不进 git。
+API key 只走环境变量 `DVA_LLM_KEY`，不落文件、不进 git；`learn` 后端与全局不同源时
+另设 `DVA_LLM_KEY_LEARN`（缺省回落 `DVA_LLM_KEY`）。免费档模型（如硅基流动
+`Qwen/Qwen2.5-7B-Instruct`，¥0）可通过改 `base_url`/`model` 两行接入——换模型
+必须过 `dva eval` 金标准（structured 率不劣化才许当默认）。
 
 ## 数据与产物
 

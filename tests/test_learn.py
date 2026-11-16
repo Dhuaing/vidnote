@@ -48,7 +48,7 @@ class FakeCompletions:
 
     def create(self, **kw):
         self.calls.append(kw)
-        text = kw["messages"][0]["content"]
+        text = kw["messages"][-1]["content"]   # map 含 system 前置消息 → 按末条 user 路由
         if "提取三类材料" in text:
             return FakeResp(json.dumps(MAP_JSON, ensure_ascii=False))
         if "来源编号超出范围" in text:                # 修复轮：返回已清理的干净稿

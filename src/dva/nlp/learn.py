@@ -31,6 +31,12 @@ _TEMPERATURE = 0.2
 # 材料字符帽：flash 1M ctx 下 20 万字≈十几万 tok，绰绰有余；旧值 60000 会静默砍尾
 _NOTES_CAP = 200_000
 
+# Qwen2.5-7B 等小模型在 json_object 强制模式下会「偷懒」输出空 {"markdown": ""}
+# （DeepSeek 不受影响；裸调又输出纯 markdown 使 extract_json_block 失败）——
+# 一句强制非空的 system 消息修掉（2026-11-16 硅基流动免费档实测 14s/批恢复正常）
+_MAP_SYS = ("你是 JSON 输出引擎：markdown 键的值必须是完整正文长字符串，"
+            "禁止输出空字符串、占位符或省略内容。")
+
 LEARN_MAP = """你是 AI 工程实战经验的整理员。下面是抖音一位一线 AI 编程实战博主（带团队转AI的技术负责人）的若干条视频完整口播转写。
 从中提取三类材料，供一线开发者学习：
 
@@ -96,7 +102,16 @@ LEARN_REPAIR = """以下是一本《AI 编程一线实战手册》全文。该�
 
 
 def build_manual(cfg, sec_uid: str, console=None) -> Path:
-    """全量合成：map（缓存）→ 两级 reduce（终稿纯文本+续写）→ 落盘落库。"""
+    """全量合成：map（缓存）→ 两级 reduce（终稿纯文本+续写）→ 落盘落库。
+
+    LLM 后端分层（2026-11-16）：免费档（硅基流动 Qwen2.5-7B）过金标准（15/15）后
+    可当 summarize 默认，但 learn map 实测提炼质量明显低于 deepseek-flash
+    （材料空泛复述、数字全丢，reduce 无法补救）——learn 固定走
+    model_learn/base_url_learn（默认 deepseek-flash），key 优先 DVA_LLM_KEY_LEARN。
+    """
+    from dataclasses import replace
+
+    from dva.config import require_llm_key
     from dva.nlp.client import LLMClient, _record_usage
 
     console = console or _quiet()
@@ -105,7 +120,10 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
     if not rows:
         raise RuntimeError("无可用转写——先跑 dva extract（需要 transcripts+summaries）")
 
-    client = LLMClient(cfg, mode="json_object")
+    lcfg = replace(cfg, llm_model=cfg.llm_model_learn,
+                   llm_base_url=cfg.llm_base_url_learn or cfg.llm_base_url)
+    lkey = require_llm_key("DVA_LLM_KEY_LEARN")
+    client = LLMClient(lcfg, mode="json_object", api_key=lkey)
     cache = cfg.paths.cache / "learn"
     cache.mkdir(parents=True, exist_ok=True)
 
@@ -134,7 +152,8 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
             f"[V{(bi - 1) * batch_size + j}] 赞{r['digg_count']} 主题{r['theme']}："
             f"{(r['desc'] or '')[:50]}\n转写：{r['full_text'][:1600]}"
             for j, r in enumerate(batch, 1))
-        msgs = [{"role": "user", "content": LEARN_MAP.format(
+        msgs = [{"role": "system", "content": _MAP_SYS},
+                {"role": "user", "content": LEARN_MAP.format(
             start=(bi - 1) * batch_size + 1,
             end=(bi - 1) * batch_size + len(batch), videos=vid_list)}]
         data, mode = client.chat_structured(msgs, None, purpose="map")

@@ -98,11 +98,11 @@ def probe_and_cache(cfg, force: bool = False) -> str:
 class LLMClient:
     """OpenAI 兼容客户端。所有消费方经 chat_structured，拿 (data, mode)。"""
 
-    def __init__(self, cfg, mode: str | None = None):
+    def __init__(self, cfg, mode: str | None = None, api_key: str | None = None):
         from openai import OpenAI
 
         self.cfg = cfg
-        self.o = OpenAI(base_url=cfg.llm_base_url, api_key=require_llm_key())
+        self.o = OpenAI(base_url=cfg.llm_base_url, api_key=api_key or require_llm_key())
         self.mode = mode or probe_and_cache(cfg)
 
     def chat_structured(self, msgs: list[dict], schema: dict | None,
@@ -166,6 +166,16 @@ def _record_usage(cfg, model: str, usage, purpose: str) -> None:
 _PEAK = {"hit": 0.04, "in": 2.0, "out": 8.0}
 _OFF = {"hit": 0.02, "in": 1.0, "out": 4.0}
 
+# 免费档模型（单价 ¥0）：硅基流动常驻免费名单（2026-11 快照，openrouter :free 同理）。
+# 用途：usage_summary 成本换算跳过计价——免费调用被按 DeepSeek 牌价折算会虚报成本。
+# 名单会变（模型下线/转付费），换模型时对照 siliconflow.cn/pricing 更新。
+_FREE_MODELS = frozenset({
+    "Qwen/Qwen2.5-7B-Instruct", "Qwen/Qwen3-8B", "Qwen/Qwen2-7B-Instruct",
+    "THUDM/GLM-4-9B-0414", "THUDM/GLM-Z1-9B-0414", "THUDM/glm-4-9b-chat",
+    "tencent/Hunyuan-MT-7B", "deepseek-ai/DeepSeek-R1-0528-Qwen3-8B",
+    "deepseek-ai/DeepSeek-R1-Distill-Qwen-7B", "internlm/internlm2_5-7b-chat",
+})
+
 
 def _is_peak(ts: int) -> bool:
     """调用时刻（Unix 秒）是否 DeepSeek 高峰时段（北京时间工作日 9-12/14-18）。"""
@@ -210,8 +220,12 @@ def usage_summary(cfg) -> dict:
             hit = int(r.get("cache_hit_tokens") or 0)
             miss = int(r.get("prompt_tokens") or 0) - hit
             out = int(r.get("completion_tokens") or 0)
-            cost_by[k] = cost_by.get(k, 0.0) + (
-                hit / 1e6 * p["hit"] + miss / 1e6 * p["in"] + out / 1e6 * p["out"])
+            if r.get("model") in _FREE_MODELS:
+                cost = 0.0   # 免费档模型：单价 ¥0，不按 DeepSeek 牌价折算（避免虚报）
+            else:
+                cost = (hit / 1e6 * p["hit"] + miss / 1e6 * p["in"]
+                        + out / 1e6 * p["out"])
+            cost_by[k] = cost_by.get(k, 0.0) + cost
     rows = []
     for (model, purpose), a in sorted(agg.items()):
         rows.append({"model": model, "purpose": purpose, **a,

@@ -418,6 +418,29 @@ def test_usage_flat_price_override(cfg):
     assert s["total_cost_yuan"] == 0.0006
 
 
+def test_usage_free_model_zero_cost(cfg):
+    """免费档模型（_FREE_MODELS）成本记 ¥0，不按 DeepSeek 牌价折算（避免虚报）。"""
+    import json as _json
+
+    from dva.nlp import client as cl
+
+    path = cfg.paths.cache / "llm_usage.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    friday_peak = 1793325600   # 周五 10:00 = 高峰
+    path.write_text(
+        _json.dumps({"ts": friday_peak, "model": "Qwen/Qwen2.5-7B-Instruct",
+                     "purpose": "map", "prompt_tokens": 1_000_000,
+                     "cache_hit_tokens": 0, "completion_tokens": 1_000_000}) + "\n" +
+        _json.dumps({"ts": friday_peak, "model": "deepseek-flash",
+                     "purpose": "map", "prompt_tokens": 1_000_000,
+                     "cache_hit_tokens": 0, "completion_tokens": 0}) + "\n",
+        encoding="utf-8")
+    s = cl.usage_summary(cfg)
+    by_model = {r["model"]: r["cost_yuan"] for r in s["rows"]}
+    assert by_model["Qwen/Qwen2.5-7B-Instruct"] == 0.0   # 免费：tokens 照记，成本 0
+    assert by_model["deepseek-flash"] == 2.0            # 高峰全未命中 1M 输入 = 2.0
+
+
 def test_usage_missing_usage_no_crash(cfg):
     """兼容端不回 usage 字段 → 跳过记账不崩。"""
     c = _client_with([FakeResp('{"ok": 1}')])   # FakeResp 无 usage 属性
