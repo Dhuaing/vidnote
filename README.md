@@ -69,7 +69,7 @@ dva run "sec_uid"
 base_url = "https://api.deepseek.com/v1"   # 任意 OpenAI 兼容接口
 model = "deepseek-flash"                    # 逐条摘要（日常 LLM 用途）
 base_url_learn = ""                         # learn 手册合成独立后端（空 = 沿用 base_url）
-model_learn = "deepseek-flash"              # learn 对提炼质量敏感，默认不走免费小模型
+model_learn = "deepseek-flash"              # learn 对提炼质量敏感；留空 = 跟随 model（单后端）
 
 [asr]
 model = "small"     # faster-whisper 档位；medium 更准但约慢一倍

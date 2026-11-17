@@ -97,6 +97,32 @@ def test_build_manual_end_to_end(cfg, monkeypatch, tmp_path):
     assert "实战手册" in row["manual_md"] and row["video_total"] == 3
     # map 1 + 终稿 1 = 2 次（build_manual 显式传 mode，不触发 probe；≤2 批无半程）
     assert len(fake.calls) == 2
+    # 默认 model_learn=deepseek-flash：learn 调用走 model_learn
+    assert all(c["model"] == "deepseek-flash" for c in fake.calls)
+
+
+def test_learn_model_learn_empty_inherits_global(cfg, monkeypatch, tmp_path):
+    """model_learn 留空 = 跟随全局 model（单后端场景，如全硅基流动）。"""
+    import dataclasses
+
+    import dva.nlp.learn as ln
+
+    cfg = dataclasses.replace(cfg, llm_model="Qwen/Qwen2.5-7B-Instruct",
+                              llm_model_learn="")
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    fake = FakeCompletions()
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.delenv("DVA_LLM_KEY_LEARN", raising=False)
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": fake})()})())
+    monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
+
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    ln.build_manual(cfg, "sec-test", console=silent)
+
+    assert len(fake.calls) == 2
+    assert all(c["model"] == "Qwen/Qwen2.5-7B-Instruct" for c in fake.calls)
 
 
 def test_build_manual_continues_on_truncation(cfg, monkeypatch, tmp_path):

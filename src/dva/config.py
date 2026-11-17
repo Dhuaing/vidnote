@@ -34,7 +34,8 @@ class Config:
     llm_price_in: float   # ¥/M 缓存未命中输入；0 = 自动
     llm_price_out: float  # ¥/M 输出；0 = 自动
     # learn 独立后端覆盖（2026-11-16 分层）：map/reduce 对提炼质量敏感，
-    # 免费小模型实测不合格——默认仍 deepseek-flash；空 base_url_learn = 沿用 base_url
+    # 免费小模型实测不合格——默认仍 deepseek-flash；
+    # base_url_learn / model_learn 留空 = 跟随全局（单后端场景，如全硅基流动）
     llm_base_url_learn: str
     llm_model_learn: str
     # limits / freq

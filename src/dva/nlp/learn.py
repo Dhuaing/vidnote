@@ -120,7 +120,7 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
     if not rows:
         raise RuntimeError("无可用转写——先跑 dva extract（需要 transcripts+summaries）")
 
-    lcfg = replace(cfg, llm_model=cfg.llm_model_learn,
+    lcfg = replace(cfg, llm_model=cfg.llm_model_learn or cfg.llm_model,
                    llm_base_url=cfg.llm_base_url_learn or cfg.llm_base_url)
     lkey = require_llm_key("DVA_LLM_KEY_LEARN")
     client = LLMClient(lcfg, mode="json_object", api_key=lkey)
