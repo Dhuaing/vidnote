@@ -241,6 +241,7 @@ def test_run_summarize_degraded_save_no_nameerror(cfg, monkeypatch, tmp_path):
             "P", (), {"create": staticmethod(create)})()})()})())
     monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
     monkeypatch.setattr(sz, "_sleep", lambda s: None)
+    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
 
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     r = sz.run_summarize(cfg, "sec-test", console=silent)
@@ -266,11 +267,19 @@ def test_run_summarize_persists_and_idempotent(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr("openai.OpenAI", lambda **kw: fake_openai)
     monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
     monkeypatch.setattr(sz, "_sleep", lambda s: None)
+    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
 
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     r1 = sz.run_summarize(cfg, "sec-test", console=silent)
     assert r1["structured"] == 1
     assert repo.summary_status("a1") == "structured"
+    provenance = repo.conn.execute(
+        "SELECT model, prompt_version, input_fingerprint, schema_version "
+        "FROM summaries WHERE aweme_id='a1'").fetchone()
+    assert provenance["model"] == cfg.llm_model
+    assert provenance["prompt_version"] != "legacy"
+    assert provenance["input_fingerprint"] != "legacy"
+    assert provenance["schema_version"] == sz.SUMMARY_SCHEMA_VERSION
 
     r2 = sz.run_summarize(cfg, "sec-test", console=silent)  # 幂等
     assert r2["structured"] == 1
@@ -303,6 +312,7 @@ def test_run_summarize_breaker_trips(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(sz, "summarize_video", boom)
     monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
     monkeypatch.setattr(sz, "_sleep", lambda s: None)
+    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
 
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     r = sz.run_summarize(cfg, "sec-test", console=silent)
@@ -333,6 +343,7 @@ def test_run_summarize_breaker_resets_on_success(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(sz, "summarize_video", lambda *a, **k: seq.pop(0))
     monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
     monkeypatch.setattr(sz, "_sleep", lambda s: None)
+    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
 
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     r = sz.run_summarize(cfg, "sec-test", console=silent)
@@ -460,3 +471,23 @@ def test_retry_errors_resets(tmp_path):
     assert repo.retry_errors("sec-test", step="asr") == 1    # 只重置 asr
     assert repo.pending(["a1"], Step.ASR) == {"a1"}          # 回到 pending
     assert repo.pending(["a1"], Step.CAPTION) == set()       # done 不动
+
+
+def test_summary_provenance_fingerprint_tracks_prompt_input_and_model(cfg):
+    import dva.nlp.summarize as sz
+
+    meta = {"aweme_id": "a1", "desc": "标题", "hashtags": ["AI"]}
+    transcript = {"full_text": "第一版口播"}
+    p1, i1 = sz._summary_provenance(meta, transcript, [], cfg)
+    p2, i2 = sz._summary_provenance(meta, transcript, [], cfg)
+    assert (p1, i1) == (p2, i2)
+
+    changed, changed_input = sz._summary_provenance(
+        meta, {"full_text": "第二版口播"}, [], cfg)
+    assert changed == p1 and changed_input != i1
+
+    from dataclasses import replace
+    changed_model_cfg = replace(cfg, llm_model="another-model")
+    same_prompt, changed_model_input = sz._summary_provenance(
+        meta, transcript, [], changed_model_cfg)
+    assert same_prompt == p1 and changed_model_input != i1

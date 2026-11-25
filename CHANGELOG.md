@@ -16,6 +16,30 @@
 
 ### Changed
 
+- **P1 数据库迁移与摘要追溯**：SQLite 使用 `PRAGMA user_version` 管理 schema 版本；
+  旧库升级时保留已有摘要，并将缺少来源信息的记录标记为 `legacy`。新摘要记录模型、
+  提示词版本、输入指纹与摘要 schema 版本；只有模型/提示词/输入一致的结构化摘要才跳过，
+  避免切换模型或修改提示词后继续误用旧结果。
+- **P1 API Job 生命周期收敛**：任务日志改为有界 ring buffer（每个任务最多 200 行），
+  终态任务最多保留 100 个并优先淘汰最旧的已结束任务；运行中的任务不会被清理。
+  增加创建/结束时间，并对任务状态和日志快照加锁。
+- **单实例锁改为 OS advisory lock**：POSIX 用 `flock`、Windows 用 `msvcrt.locking`，
+  进程退出/崩溃由系统自动释放，不再靠 PID 猜存活；锁文件保留为稳定载体不再 unlink；
+  升级前遗留的 `pid+ts` 锁按陈旧规则兼容接管。
+- **learn map 缓存改内容寻址**：缓存键取「批次内容 + 模型 + system + prompt」指纹，
+  转写增删改即失效、未变则命中；缓存与手册改为临时文件 + `os.replace` 原子落盘，
+  进程中断不再留下半截正式文件。
+- **并行 extract 正确性**：`outstanding()` 计入在途任务（不再漏算突破背压）；
+  worker 失败保留工序类型（OCR 失败不再污染 ASR 状态）；浏览器初始化/关闭异常
+  也保证释放单实例锁。
+
+### Fixed
+
+- **Windows 锁文件回读（合入 p1b 后实测发现）**：`msvcrt` 字节锁会阻止其他句柄
+  读取已锁区间（同进程新句柄也不行），导致 legacy `pid+ts` 锁检测读不到内容而失效。
+  legacy 回读改为走持锁 fd 自身（`_read_fd`），保留原子判断并修复 Windows；
+  跨进程实测通过。
+
 - **LLM 后端分层（2026-11-16）**：日常 LLM 用途（summarize 等）走全局
   `[llm] base_url/model`；learn 手册合成走独立覆盖 `[llm] base_url_learn/model_learn`
   （默认 deepseek-flash），key 优先 `DVA_LLM_KEY_LEARN`（缺省回落 `DVA_LLM_KEY`）。

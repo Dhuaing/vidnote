@@ -37,6 +37,12 @@ class Repo:
         )
         self.conn.commit()
 
+    def bloggers(self) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT sec_uid, nickname, aweme_count FROM bloggers ORDER BY sec_uid"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def blogger(self, sec_uid: str) -> dict | None:
         row = self.conn.execute(
             "SELECT * FROM bloggers WHERE sec_uid=?", (sec_uid,)
@@ -146,21 +152,27 @@ class Repo:
         self.conn.commit()
 
     def set_summary(self, aweme_id: str, s: VideoSummary, model: str,
-                    status: str = "structured") -> None:
+                    status: str = "structured", *, prompt_version: str = "legacy",
+                    input_fingerprint: str = "legacy", schema_version: int = 1) -> None:
         self.conn.execute(
             """
             INSERT INTO summaries (aweme_id, model, status, theme, content_type, one_liner,
-                                   key_points, entities, hook_analysis, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                   key_points, entities, hook_analysis, created_at,
+                                   prompt_version, input_fingerprint, schema_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (aweme_id) DO UPDATE SET
               model=excluded.model, status=excluded.status, theme=excluded.theme,
               content_type=excluded.content_type, one_liner=excluded.one_liner,
               key_points=excluded.key_points, entities=excluded.entities,
-              hook_analysis=excluded.hook_analysis, created_at=excluded.created_at
+              hook_analysis=excluded.hook_analysis, created_at=excluded.created_at,
+              prompt_version=excluded.prompt_version,
+              input_fingerprint=excluded.input_fingerprint,
+              schema_version=excluded.schema_version
             """,
             (aweme_id, model, status, s.theme, s.content_type, s.one_liner,
              json.dumps(s.key_points, ensure_ascii=False),
-             json.dumps(s.entities, ensure_ascii=False), s.hook_analysis, _now_iso()),
+             json.dumps(s.entities, ensure_ascii=False), s.hook_analysis, _now_iso(),
+             prompt_version, input_fingerprint, schema_version),
         )
         self.conn.commit()
 
@@ -180,6 +192,25 @@ class Repo:
         row = self.conn.execute(
             "SELECT status FROM summaries WHERE aweme_id=?", (aweme_id,)).fetchone()
         return row["status"] if row else None
+
+    def summary_is_current(self, aweme_id: str, *, model: str,
+                           prompt_version: str, input_fingerprint: str,
+                           schema_version: int = 1) -> bool:
+        """仅当结构化摘要与当前模型/提示词/输入一致时跳过。
+
+        迁移前的历史摘要标记为 legacy：模型名相同则沿用旧幂等行为，避免升级后
+        自动重跑整库；用户切换模型后则会重新生成并补齐完整 provenance。
+        """
+        row = self.conn.execute(
+            "SELECT status, model, prompt_version, input_fingerprint, schema_version "
+            "FROM summaries WHERE aweme_id=?", (aweme_id,)).fetchone()
+        if not row or row["status"] != "structured" or row["model"] != model:
+            return False
+        if row["prompt_version"] == "legacy" or row["input_fingerprint"] == "legacy":
+            return True
+        return (row["prompt_version"] == prompt_version
+                and row["input_fingerprint"] == input_fingerprint
+                and int(row["schema_version"]) == schema_version)
 
     def save_learn(self, sec_uid: str, model: str, video_total: int, manual_md: str,
                    manual_path: str | Path) -> None:
@@ -238,6 +269,35 @@ class Repo:
             (step_v, *aweme_ids),
         ).fetchall()
         return {r["id"] for r in rows if r["status"] != "done"}
+
+    def summary_count(self, sec_uid: str) -> int:
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n FROM summaries s JOIN videos v ON v.aweme_id = s.aweme_id "
+            "WHERE v.sec_uid = ?", (sec_uid,)
+        ).fetchone()
+        return int(row["n"])
+
+    def videos_with_summary(self, sec_uid: str, *, limit: int = 50, offset: int = 0) -> list[dict]:
+        rows = self.conn.execute(
+            """
+            SELECT v.aweme_id, v.desc, v.digg_count, v.aweme_type,
+                   COALESCE(s.status, '') AS summary_status,
+                   COALESCE(s.theme, '') AS theme,
+                   COALESCE(s.one_liner, '') AS one_liner
+            FROM videos v LEFT JOIN summaries s ON s.aweme_id = v.aweme_id
+            WHERE v.sec_uid = ? ORDER BY v.digg_count DESC LIMIT ? OFFSET ?
+            """, (sec_uid, limit, offset)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def latest_learn(self, sec_uid: str) -> dict | None:
+        row = self.conn.execute(
+            """
+            SELECT manual_md, generated_at, model FROM learn_manuals
+            WHERE sec_uid = ? ORDER BY generated_at DESC LIMIT 1
+            """, (sec_uid,)
+        ).fetchone()
+        return dict(row) if row else None
 
     def status_stats(self, sec_uid: str) -> dict[str, dict[str, int]]:
         """status 命令用：各工序 计数-by-status。"""

@@ -100,8 +100,8 @@ API key 只走环境变量 `DVA_LLM_KEY`，不落文件、不进 git；`learn` �
 
 ## 并发与锁
 
-- 浏览器 profile 独占：同一时间只能有一个 dva 进程开浏览器，
-  `run_extract` 用 `.dva.lock` 单实例锁兜底（陈旧锁 ≥12h 自动接管）；
+- 浏览器 profile 独占：同一时间只能有一个 dva 浏览器任务，discover/extract 共用 `.dva.lock`；
+  互斥由操作系统文件锁保证（进程退出自动释放），锁文件作为稳定载体保留；升级前遗留的 PID 锁按陈旧规则兼容接管；
 - SQLite WAL：读（status/report 查询）与后台写（extract）可并行；
 - extract 天然增量：二次运行只处理新视频或此前 error/empty 的条目。
 

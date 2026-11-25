@@ -7,6 +7,8 @@ structured/degraded/refused 三态全部落库，报告如实呈现拒答数。
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 
@@ -64,6 +66,37 @@ def summarize_video(client, meta: dict, transcript: dict | None,
                                            mode="degraded")
 
 
+SUMMARY_SCHEMA_VERSION = 1
+
+
+def _summary_provenance(meta: dict, transcript: dict | None, ocrs: list, cfg) -> tuple[str, str]:
+    """返回提示词版本与实际输入指纹；密钥不参与指纹，也不会被落库。"""
+    from dva.nlp.prompts import (
+        SYS_VIDEO, USER_VIDEO, VIDEO_SCHEMA, clip_transcript, ocr_residual,
+    )
+
+    prompt_payload = {
+        "system": SYS_VIDEO,
+        "user_template": USER_VIDEO,
+        "schema": VIDEO_SCHEMA,
+        "schema_version": SUMMARY_SCHEMA_VERSION,
+    }
+    prompt_version = hashlib.sha256(json.dumps(
+        prompt_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+    user = USER_VIDEO.format(
+        desc=str(meta.get("desc") or ""),
+        hashtags=" ".join(f"#{h}" for h in (meta.get("hashtags") or [])),
+        transcript=clip_transcript(str((transcript or {}).get("full_text") or "")),
+        ocr_residual=ocr_residual(ocrs),
+    )
+    input_payload = {"model": cfg.llm_model, "user": user}
+    input_fingerprint = hashlib.sha256(json.dumps(
+        input_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")).hexdigest()
+    return prompt_version, input_fingerprint
+
+
 def _open_repo(db_path):
     from dva.db.repo import open_repo
 
@@ -99,12 +132,17 @@ def run_summarize(cfg, sec_uid: str, video_limit: int = 0, console=None) -> dict
     console.print(f"[bold]summarize 开始：{len(batch)} 条[/bold]")
     for i, (meta, t) in enumerate(batch, 1):
         aid = meta["aweme_id"]
-        if repo.summary_status(aid) == "structured":  # 幂等
+        ocrs = repo.get_ocr(aid)
+        prompt_version, input_fingerprint = _summary_provenance(meta, t, ocrs, cfg)
+        if repo.summary_is_current(
+            aid, model=cfg.llm_model, prompt_version=prompt_version,
+            input_fingerprint=input_fingerprint, schema_version=SUMMARY_SCHEMA_VERSION,
+        ):  # 当前模型/提示词/输入完全一致才幂等跳过
             stats["structured"] += 1
             console.print(f"  [{i}/{len(batch)}] {aid} → structured（已缓存，跳过）")
             continue
         try:
-            status, obj = summarize_video(client, meta, t, repo.get_ocr(aid), cfg)
+            status, obj = summarize_video(client, meta, t, ocrs, cfg)
         except LLMSDKFailed as exc:
             consec_fail += 1
             log.exception("summarize %s LLM 调用失败（连续 %d 次）", aid, consec_fail)
@@ -113,7 +151,7 @@ def run_summarize(cfg, sec_uid: str, video_limit: int = 0, console=None) -> dict
             if consec_fail >= _BREAKER_TRIP:
                 # 熔断：LLM 疑似宕机，继续只会白烧重试（368 条 × ~35s）——中止本轮，
                 # 已完成的已落库，重跑幂等续传
-                _save(repo, aid, status, obj, t, cfg)
+                _save(repo, aid, status, obj, t, cfg, prompt_version, input_fingerprint)
                 stats[status] = stats.get(status, 0) + 1
                 console.print(f"  [{i}/{len(batch)}] {aid} → {status}")
                 console.print(f"[red]连续 {consec_fail} 条 LLM 调用失败——"
@@ -126,7 +164,7 @@ def run_summarize(cfg, sec_uid: str, video_limit: int = 0, console=None) -> dict
                 aweme_id=aid, text=f"LLM 调用失败: {str(exc)[:120]}", mode="degraded")
         else:
             consec_fail = 0  # 有响应（structured/degraded/refused）即服务存活
-        _save(repo, aid, status, obj, t, cfg)
+        _save(repo, aid, status, obj, t, cfg, prompt_version, input_fingerprint)
         stats[status] = stats.get(status, 0) + 1
         console.print(f"  [{i}/{len(batch)}] {aid} → {status}")
         if i < len(batch):
@@ -135,7 +173,8 @@ def run_summarize(cfg, sec_uid: str, video_limit: int = 0, console=None) -> dict
     return stats
 
 
-def _save(repo, aid: str, status: str, obj, t: dict, cfg) -> None:
+def _save(repo, aid: str, status: str, obj, t: dict, cfg,
+          prompt_version: str, input_fingerprint: str) -> None:
     """三态统一落库：degraded/refused 用占位 VideoSummary + status 标记。"""
     if isinstance(obj, SummaryDegraded):
         from dva.nlp.prompts import clip_transcript
@@ -147,9 +186,15 @@ def _save(repo, aid: str, status: str, obj, t: dict, cfg) -> None:
             one_liner=(clip_transcript(full, 120) if obj.mode == "degraded"
                        else "内容触发模型安全策略"),
         )
-        repo.set_summary(aid, s, cfg.llm_model, status=status)
+        repo.set_summary(aid, s, cfg.llm_model, status=status,
+                         prompt_version=prompt_version,
+                         input_fingerprint=input_fingerprint,
+                         schema_version=SUMMARY_SCHEMA_VERSION)
     else:
-        repo.set_summary(aid, obj, cfg.llm_model, status=status)
+        repo.set_summary(aid, obj, cfg.llm_model, status=status,
+                         prompt_version=prompt_version,
+                         input_fingerprint=input_fingerprint,
+                         schema_version=SUMMARY_SCHEMA_VERSION)
 
 
 def _quiet():

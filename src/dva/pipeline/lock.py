@@ -1,26 +1,28 @@
-"""单实例锁（T8.2）：浏览器 profile 独占 + 数据库单写，防双进程互踩。
+"""跨平台单实例锁：浏览器 profile 独占 + SQLite 单写。
 
-约定：锁文件 {root}/.dva.lock，内容 = pid + 取得时间戳。
-- 持有中（文件存在且 <12h 且记录 PID 仍存活）→ acquire 失败（False）；
-- 陈旧锁（≥12h **或记录 PID 已死**——进程被杀留下的锁不该堵 12h）→ 直接接管；
-- release 幂等（文件不存在不报错）。
+锁文件 {root}/.dva.lock 作为稳定锁载体，真正的互斥由 OS advisory lock 保证：
+- POSIX 使用 flock；Windows 使用 msvcrt.locking；
+- OS 会在进程退出/崩溃时自动释放锁，不依赖 PID 猜测进程是否仍持锁；
+- 文件保留为稳定 inode，不能在 release 时 unlink，否则已打开旧 inode 的等待者
+  可能与新建文件上的持有者形成两个互不相见的锁域；
+- 对升级前遗留的 PID+时间戳锁文件做兼容判断，陈旧锁可安全接管。
 """
 
 from __future__ import annotations
 
 import json
-import logging
 import os
+import threading
 import time
 from pathlib import Path
 
-log = logging.getLogger("dva.lock")
-
 _STALE_SEC = 12 * 3600
+_LOCAL_LOCKS: dict[str, threading.Lock] = {}
+_LOCAL_LOCKS_GUARD = threading.Lock()
 
 
 def _pid_alive(pid: int) -> bool:
-    """PID 是否指向存活进程（锁陈旧判定用；查询失败按存活处理——宁可保守）。"""
+    """PID 是否存活（只用于兼容升级前没有 OS 锁的旧锁文件）。"""
     if pid <= 0:
         return False
     if os.name == "nt":
@@ -40,7 +42,7 @@ def _pid_alive(pid: int) -> bool:
         finally:
             k32.CloseHandle(h)
     try:
-        os.kill(pid, 0)  # POSIX：信号 0 只探活不杀伤
+        os.kill(pid, 0)
         return True
     except ProcessLookupError:
         return False
@@ -48,37 +50,158 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+def _lock_fd(fd: int) -> bool:
+    """非阻塞取得文件锁；已被其他进程/线程持有时返回 False。"""
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
+def _read_fd(fd: int) -> bytes:
+    """用持有锁的 fd 自身读回内容。
+
+    Windows 的 msvcrt 字节锁会阻止其他句柄读取已锁区间（同进程新句柄也不行），
+    因此 legacy 锁兼容判断必须走同一个 fd，而不能重新 open 路径。
+    """
+    os.lseek(fd, 0, os.SEEK_SET)
+    chunks: list[bytes] = []
+    while True:
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _unlock_fd(fd: int) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, 0, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(fd, fcntl.LOCK_UN)
+
+
 class SingleInstanceLock:
     def __init__(self, path: Path):
         self.path = Path(path)
+        self._fd: int | None = None
+        key = str(self.path.resolve())
+        with _LOCAL_LOCKS_GUARD:
+            self._local_lock = _LOCAL_LOCKS.setdefault(key, threading.Lock())
+
+    def _read_data(self, fd: int | None = None) -> dict:
+        try:
+            if fd is None:
+                return json.loads(self.path.read_text("utf-8"))
+            return json.loads(_read_fd(fd).decode("utf-8"))
+        except (ValueError, OSError, TypeError, UnicodeDecodeError):
+            return {}
+
+    @staticmethod
+    def _legacy_stale(data: dict) -> bool:
+        try:
+            if time.time() - int(data.get("ts") or 0) >= _STALE_SEC:
+                return True
+            return not _pid_alive(int(data.get("pid") or 0))
+        except (TypeError, ValueError):
+            return True
 
     def acquire(self) -> bool:
-        """尝试取得锁；失败返回 False（不阻塞不等待——用户自己决定要不要 --force）。"""
-        if self.path.exists():
-            if not self._stale():
-                return False
-            log.warning("陈旧锁（≥12h）接管: %s", self.path)
-            self.path.unlink(missing_ok=True)
-        try:
-            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:  # 竞态窗口被别人抢先 → 认输
+        """非阻塞取得 OS 文件锁；失败返回 False。"""
+        if self._fd is not None or not self._local_lock.acquire(blocking=False):
             return False
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid(), "ts": int(time.time())}, f)
-        return True
+        flags = os.O_CREAT | os.O_RDWR
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self.path, flags, 0o600)
+        except Exception:
+            self._local_lock.release()
+            raise
+        try:
+            # Windows byte-range lock 要求文件至少有一个字节。
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b" ")
+                os.fsync(fd)
+            if not _lock_fd(fd):
+                os.close(fd)
+                self._local_lock.release()
+                return False
+
+            data = self._read_data(fd)
+            if data and data.get("lock_version") != 2 and not self._legacy_stale(data):
+                # 旧版本进程没有 OS 锁：升级期间仍尊重它的 PID+时间戳记录。
+                _unlock_fd(fd)
+                os.close(fd)
+                self._local_lock.release()
+                return False
+
+            payload = {"lock_version": 2, "pid": os.getpid(), "ts": int(time.time())}
+            raw = json.dumps(payload).encode("utf-8")
+            os.lseek(fd, 0, os.SEEK_SET)
+            view = memoryview(raw)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+            os.ftruncate(fd, len(raw))
+            os.fsync(fd)
+            self._fd = fd
+            return True
+        except Exception:
+            try:
+                _unlock_fd(fd)
+            except OSError:
+                pass
+            os.close(fd)
+            self._local_lock.release()
+            raise
 
     def release(self) -> None:
-        self.path.unlink(missing_ok=True)
+        """释放 OS 锁；锁文件保留，避免 unlink 引发 inode 竞态。"""
+        fd, self._fd = self._fd, None
+        if fd is None:
+            return
+        try:
+            _unlock_fd(fd)
+        finally:
+            os.close(fd)
+            self._local_lock.release()
 
     def held(self) -> bool:
-        """锁是否被活进程持有（只查不取——API 层 409 用）。"""
-        return self.path.exists() and not self._stale()
-
-    def _stale(self) -> bool:
-        try:
-            data = json.loads(self.path.read_text("utf-8"))
-        except (ValueError, OSError):
-            return True  # 锁文件损坏 = 陈旧
-        if time.time() - int(data.get("ts") or 0) >= _STALE_SEC:
+        """检查锁是否被持有，不改变当前锁状态。"""
+        if self._fd is not None or self._local_lock.locked():
             return True
-        return not _pid_alive(int(data.get("pid") or 0))  # 记录进程已死 = 陈旧
+        try:
+            fd = os.open(self.path, os.O_RDWR)
+        except FileNotFoundError:
+            return False
+        acquired = _lock_fd(fd)
+        if not acquired:
+            os.close(fd)
+            return True
+        try:
+            data = self._read_data(fd)
+            # 升级前的锁没有 OS 锁，按旧 PID+时间戳语义兼容判断。
+            return bool(data and data.get("lock_version") != 2
+                        and not self._legacy_stale(data))
+        finally:
+            try:
+                _unlock_fd(fd)
+            finally:
+                os.close(fd)

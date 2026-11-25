@@ -143,3 +143,64 @@ def test_worker_fifo_and_stop():
     time.sleep(0.3)
     w.stop()
     assert order == ["a", "b"]                  # FIFO：慢任务先提交先执行
+
+
+def test_parallel_releases_lock_when_session_initialization_fails(repo, cfg, monkeypatch):
+    """并行模式 open_session 失败时不能留下 .dva.lock。"""
+    import dva.db.repo as repo_mod
+
+    monkeypatch.setattr(repo_mod, "open_repo", lambda p: (None, repo))
+
+    def fail_open(_cfg):
+        raise RuntimeError("parallel browser startup failed")
+
+    monkeypatch.setattr("dva.browser.session.open_session", fail_open)
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    with pytest.raises(RuntimeError, match="parallel browser startup failed"):
+        run_extract_parallel(cfg, "sec-test", steps=("asr",), console=silent)
+    assert not __import__("dva.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".dva.lock").held()
+
+
+def test_worker_outstanding_includes_in_flight_job():
+    """worker 已取走任务但尚未完成时，outstanding 仍必须计数。"""
+    import threading
+
+    worker = _Worker()
+    started = threading.Event()
+    finish = threading.Event()
+
+    def blocked():
+        started.set()
+        assert finish.wait(2)
+        return "ok"
+
+    worker.submit("asr", "in-flight", blocked)
+    assert started.wait(1)
+    assert worker.jobs.qsize() == 0
+    assert worker.outstanding() == 1
+    finish.set()
+    deadline = time.time() + 2
+    while worker.outstanding() and time.time() < deadline:
+        time.sleep(0.01)
+    assert worker.outstanding() == 1  # 结果尚未被主线程 drain
+    worker.results.get_nowait()
+    assert worker.outstanding() == 0
+    worker.stop()
+
+
+def test_worker_ocr_error_is_recorded_on_ocr_step(repo, cfg):
+    """worker 计算失败必须保留 kind，OCR 失败不能污染 ASR 状态。"""
+    from dva.models import Step
+    from dva.pipeline.parallel import _drain
+
+    worker = _Worker()
+    worker.results.put(("ocr", "a0", None, "OCR engine failed"))
+    stats = {"done": 0, "empty": 0, "error": 0, "skipped": 0}
+    _drain(repo, worker, {}, stats, cfg)
+    worker.stop()
+    row = repo.conn.execute(
+        "SELECT step, status, error FROM task_state WHERE aweme_id='a0'"
+    ).fetchone()
+    assert row["step"] == Step.OCR.value
+    assert row["status"] == "error" and "OCR engine failed" in row["error"]
+    assert stats["error"] == 1

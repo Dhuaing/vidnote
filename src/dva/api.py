@@ -4,8 +4,8 @@
   （console 注入 ring buffer）或轮询 task_state（GET status）；
 - 刻意不上任务队列：单用户本地场景，进程重启丢 job 状态无所谓——
   task_state 在 SQLite，任务幂等续跑，UI 重开即见真实进度；
-- 浏览器类 job（discover/extract）开跑前查 .dva.lock，被持有 → 409（物理约束：
-  profile 独占，拒绝而非排队）。
+- 浏览器类 job（discover/extract）在接受请求前取得 .dva.lock，被持有 → 409（物理约束：
+  profile 独占，拒绝而非排队）；锁由后台 job 的 finally 释放。
 """
 
 from __future__ import annotations
@@ -13,6 +13,8 @@ from __future__ import annotations
 import itertools
 import logging
 import threading
+import time
+from collections import deque
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -24,45 +26,81 @@ log = logging.getLogger("dva.api")
 
 _job_seq = itertools.count(1)
 JOBS: dict[str, "Job"] = {}
+_JOBS_LOCK = threading.RLock()
+_MAX_RETAINED_JOBS = 100
+_MAX_JOB_LINES = 200
+
+
+def _prune_jobs() -> None:
+    """只淘汰已结束任务；运行中的任务不会因保留上限而丢失。"""
+    finished = sorted(
+        (j for j in JOBS.values() if j.status in ("done", "error")),
+        key=lambda j: j.finished_at or j.created_at,
+    )
+    while len(JOBS) >= _MAX_RETAINED_JOBS and finished:
+        JOBS.pop(finished.pop(0).id, None)
 
 
 class Job:
-    """内存 job：线程句柄 + 进度行 ring buffer + 终态结果。"""
+    """内存 job：线程句柄 + 有界进度 ring buffer + 终态结果。"""
 
     def __init__(self, kind: str):
         self.id = f"j{next(_job_seq)}"
         self.kind = kind
         self.status = "running"          # running / done / error
-        self.lines: list[str] = []
+        self.lines = deque(maxlen=_MAX_JOB_LINES)
         self.result: Any = None
         self.error = ""
-        JOBS[self.id] = self
+        self.created_at = time.time()
+        self.finished_at: float | None = None
+        self.thread: threading.Thread | None = None
+        self._lock = threading.RLock()
+        with _JOBS_LOCK:
+            _prune_jobs()
+            JOBS[self.id] = self
 
     def console(self):
         job = self
 
         class _C:
             def print(self, *a, **k):
-                job.lines.append(" ".join(str(x) for x in a)[-500:])
+                line = " ".join(str(x) for x in a)[-500:]
+                with job._lock:
+                    job.lines.append(line)
 
         return _C()
 
+    def finish(self, status: str, *, result: Any = None, error: str = "") -> None:
+        with self._lock:
+            self.status = status
+            self.result = result
+            self.error = error
+            self.finished_at = time.time()
+
     def summary(self) -> dict:
-        return {"id": self.id, "kind": self.kind, "status": self.status,
-                "lines": self.lines[-50:], "result": self.result,
-                "error": self.error}
+        with self._lock:
+            return {"id": self.id, "kind": self.kind, "status": self.status,
+                    "lines": list(self.lines)[-50:], "result": self.result,
+                    "error": self.error, "created_at": self.created_at,
+                    "finished_at": self.finished_at}
 
 
 def _spawn(job: Job, fn, *args, **kwargs) -> None:
     def run():
         try:
-            job.result = fn(*args, **kwargs)
-            job.status = "done"
+            result = fn(*args, **kwargs)
+            job.finish("done", result=result)
         except Exception as exc:  # noqa: BLE001 —— job 终态 error，不炸进程
             log.exception("job %s 异常", job.id)
-            job.status, job.error = "error", str(exc)[:300]
+            job.finish("error", error=str(exc)[:300])
 
-    threading.Thread(target=run, daemon=True).start()
+    thread = threading.Thread(target=run, name=f"dva-{job.kind}-{job.id}", daemon=True)
+    job.thread = thread
+    try:
+        thread.start()
+    except Exception as exc:
+        job.finish("error", error=f"后台线程启动失败: {str(exc)[:250]}")
+        raise
 
 
 # ---- 请求模型 ------------------------------------------------------------
@@ -112,12 +150,13 @@ def create_app(cfg=None) -> FastAPI:
 
         return resolve_target(target)
 
-    def _check_lock(cfg):
+    def _acquire_lock(cfg):
         from dva.pipeline.lock import SingleInstanceLock
 
         lock = SingleInstanceLock(cfg.paths.root / ".dva.lock")
-        if lock.held():
+        if not lock.acquire():
             raise HTTPException(409, "另一个 dva 浏览器任务正在运行（profile 独占）")
+        return lock
 
     # ---- job 型端点 --------------------------------------------------------
 
@@ -127,49 +166,69 @@ def create_app(cfg=None) -> FastAPI:
         from dva.browser.session import close_session, open_session
 
         cfg = _cfg()
-        _check_lock(cfg)
-        sec_uid = _resolve(req.target)
-        max_v = req.max_videos or cfg.max_videos_per_run
+        lock = _acquire_lock(cfg)
+        try:
+            sec_uid = _resolve(req.target)
+            max_v = req.max_videos or cfg.max_videos_per_run
 
-        def run():
-            ctx = open_session(cfg)
-            try:
-                profile, metas = open_profile_and_collect(
-                    ctx, sec_uid, cfg, max_v, job.console())
-                from dva.db.repo import open_repo
+            def run():
+                ctx = None
+                try:
+                    ctx = open_session(cfg)
+                    profile, metas = open_profile_and_collect(
+                        ctx, sec_uid, cfg, max_v, job.console())
+                    from dva.db.repo import open_repo
 
-                _conn, repo = open_repo(cfg.paths.db)
-                if profile:
-                    repo.upsert_blogger(profile)
-                return {"collected": len(metas), "total": repo.video_count(sec_uid)}
-            finally:
-                close_session(ctx)
+                    conn, repo = open_repo(cfg.paths.db)
+                    try:
+                        if profile:
+                            repo.upsert_blogger(profile)
+                        return {"collected": len(metas), "total": repo.video_count(sec_uid)}
+                    finally:
+                        conn.close()
+                finally:
+                    try:
+                        if ctx is not None:
+                            close_session(ctx)
+                    finally:
+                        lock.release()
 
-        job = Job("discover")
-        _spawn(job, run)
-        return {"job_id": job.id, "sec_uid": sec_uid}
+            job = Job("discover")
+            _spawn(job, run)
+            return {"job_id": job.id, "sec_uid": sec_uid}
+        except Exception:
+            lock.release()
+            raise
 
     @app.post("/api/extract")
     def extract(req: ExtractReq):
         cfg = _cfg()
-        _check_lock(cfg)
-        sec_uid = _resolve(req.target)
-        steps = tuple(s.strip() for s in req.steps.split(",") if s.strip())
+        lock = _acquire_lock(cfg)
+        try:
+            sec_uid = _resolve(req.target)
+            steps = tuple(s.strip() for s in req.steps.split(",") if s.strip())
 
-        def run():
-            if req.parallel:
-                from dva.pipeline.parallel import run_extract_parallel
+            def run():
+                try:
+                    if req.parallel:
+                        from dva.pipeline.parallel import run_extract_parallel
 
-                return run_extract_parallel(cfg, sec_uid, steps=steps,
-                                            limit=req.limit, console=job.console())
-            from dva.pipeline.state import run_extract
+                        return run_extract_parallel(cfg, sec_uid, steps=steps,
+                                                    limit=req.limit, console=job.console(),
+                                                    lock=lock)
+                    from dva.pipeline.state import run_extract
 
-            return run_extract(cfg, sec_uid, steps=steps, limit=req.limit,
-                               console=job.console())
+                    return run_extract(cfg, sec_uid, steps=steps, limit=req.limit,
+                                       console=job.console(), lock=lock)
+                finally:
+                    lock.release()
 
-        job = Job("extract")
-        _spawn(job, run)
-        return {"job_id": job.id, "sec_uid": sec_uid}
+            job = Job("extract")
+            _spawn(job, run)
+            return {"job_id": job.id, "sec_uid": sec_uid}
+        except Exception:
+            lock.release()
+            raise
 
     @app.post("/api/summarize")
     def summarize(req: SummarizeReq):
@@ -204,7 +263,8 @@ def create_app(cfg=None) -> FastAPI:
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str):
-        job = JOBS.get(job_id)
+        with _JOBS_LOCK:
+            job = JOBS.get(job_id)
         if not job:
             raise HTTPException(404, "job 不存在（服务重启会丢——进度看 /status）")
         return job.summary()
@@ -213,61 +273,47 @@ def create_app(cfg=None) -> FastAPI:
     def bloggers():
         from dva.db.repo import open_repo
 
-        _conn, repo = open_repo(_cfg().paths.db)
-        rows = repo.conn.execute(
-            "SELECT sec_uid, nickname, aweme_count FROM bloggers").fetchall()
-        return [{"sec_uid": r["sec_uid"], "nickname": r["nickname"],
-                 "aweme_count": r["aweme_count"]} for r in rows]
+        conn, repo = open_repo(_cfg().paths.db)
+        try:
+            return repo.bloggers()
+        finally:
+            conn.close()
 
     @app.get("/api/bloggers/{sec_uid}/status")
     def blogger_status(sec_uid: str):
         from dva.db.repo import open_repo
 
-        _conn, repo = open_repo(_cfg().paths.db)
-        n_sum = repo.conn.execute(
-            """
-            SELECT COUNT(*) FROM summaries s JOIN videos v ON v.aweme_id = s.aweme_id
-            WHERE v.sec_uid = ?
-            """,
-            (sec_uid,),
-        ).fetchone()[0]
-        return {"steps": repo.status_stats(sec_uid),
-                "video_total": repo.video_count(sec_uid),
-                "summary_total": n_sum}
+        conn, repo = open_repo(_cfg().paths.db)
+        try:
+            return {"steps": repo.status_stats(sec_uid),
+                    "video_total": repo.video_count(sec_uid),
+                    "summary_total": repo.summary_count(sec_uid)}
+        finally:
+            conn.close()
 
     @app.get("/api/bloggers/{sec_uid}/videos")
     def blogger_videos(sec_uid: str, limit: int = 50, offset: int = 0):
         from dva.db.repo import open_repo
 
-        _conn, repo = open_repo(_cfg().paths.db)
-        rows = repo.conn.execute(
-            """
-            SELECT v.aweme_id, v.desc, v.digg_count, v.aweme_type,
-                   COALESCE(s.status, '') AS summary_status,
-                   COALESCE(s.theme, '') AS theme, COALESCE(s.one_liner, '') AS one_liner
-            FROM videos v LEFT JOIN summaries s ON s.aweme_id = v.aweme_id
-            WHERE v.sec_uid = ? ORDER BY v.digg_count DESC LIMIT ? OFFSET ?
-            """,
-            (sec_uid, limit, offset),
-        ).fetchall()
-        return [dict(r) for r in rows]
+        conn, repo = open_repo(_cfg().paths.db)
+        try:
+            return repo.videos_with_summary(sec_uid, limit=limit, offset=offset)
+        finally:
+            conn.close()
 
     @app.get("/api/bloggers/{sec_uid}/learn")
     def blogger_learn(sec_uid: str):
         from dva.db.repo import open_repo
 
-        _conn, repo = open_repo(_cfg().paths.db)
-        row = repo.conn.execute(
-            """
-            SELECT manual_md, generated_at, model FROM learn_manuals
-            WHERE sec_uid = ? ORDER BY generated_at DESC LIMIT 1
-            """,
-            (sec_uid,),
-        ).fetchone()
-        if not row:
-            raise HTTPException(404, "尚无手册——先跑 summarize + learn")
-        return {"markdown": row["manual_md"], "generated_at": row["generated_at"],
-                "model": row["model"]}
+        conn, repo = open_repo(_cfg().paths.db)
+        try:
+            row = repo.latest_learn(sec_uid)
+            if not row:
+                raise HTTPException(404, "尚无手册——先跑 summarize + learn")
+            return {"markdown": row["manual_md"], "generated_at": row["generated_at"],
+                    "model": row["model"]}
+        finally:
+            conn.close()
 
     @app.get("/api/usage")
     def usage():

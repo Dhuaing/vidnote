@@ -53,7 +53,10 @@ CREATE TABLE IF NOT EXISTS summaries (
   theme TEXT, content_type TEXT,
   one_liner TEXT, key_points TEXT, entities TEXT,
   hook_analysis TEXT,
-  created_at TEXT
+  created_at TEXT,
+  prompt_version TEXT NOT NULL DEFAULT 'legacy',
+  input_fingerprint TEXT NOT NULL DEFAULT 'legacy',
+  schema_version INTEGER NOT NULL DEFAULT 1
 );
 
 -- blogger_reports 已移除（2026-11-08：账号级报告不再是需求——旧库残留表无害，不迁移）
@@ -74,15 +77,39 @@ CREATE INDEX IF NOT EXISTS idx_state_step ON task_state (aweme_id, step);
 """
 
 
+SCHEMA_VERSION = 1
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """执行向前兼容的 SQLite 迁移；每个版本只执行一次。"""
+    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    if version > SCHEMA_VERSION:
+        raise RuntimeError(
+            f"数据库 schema 版本 {version} 高于当前程序支持版本 {SCHEMA_VERSION}；请升级 DVA"
+        )
+
+    if version < 1:
+        # 老库的 summaries 表已存在但没有 provenance 字段；ALTER 保留全部历史摘要。
+        columns = {r["name"] for r in conn.execute("PRAGMA table_info(summaries)")}
+        additions = (
+            ("prompt_version", "TEXT NOT NULL DEFAULT 'legacy'"),
+            ("input_fingerprint", "TEXT NOT NULL DEFAULT 'legacy'"),
+            ("schema_version", "INTEGER NOT NULL DEFAULT 1"),
+        )
+        for name, declaration in additions:
+            if name not in columns:
+                conn.execute(f"ALTER TABLE summaries ADD COLUMN {name} {declaration}")
+        conn.execute("PRAGMA user_version=1")
+        conn.commit()
+
+
 def connect(db_path: Path) -> sqlite3.Connection:
-    """建库 + WAL + busy_timeout（实现文档 B.3 连接边界）。"""
+    """建库 + WAL + busy_timeout + schema migrations（实现文档 B.3）。"""
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    new_db = not db_path.exists()
     conn = sqlite3.connect(str(db_path))
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.executescript(DDL)
-    if new_db:
-        conn.commit()
+    _migrate(conn)
     return conn

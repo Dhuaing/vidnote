@@ -178,10 +178,11 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
 
 
 def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
-                limit: int = 0, console=None) -> dict:
+                limit: int = 0, console=None, lock=None) -> dict:
     """遍历博主全部视频逐条 extract_one（主线程串行，detail_delay 频控）。
 
     返回 stats 计数（done/empty/error/skipped）。中断无损：已 done 不重跑。
+    lock：可选的已取得锁（API 在接受后台 job 前预先取得）；默认由本函数管理。
     """
     from dva.browser.session import close_session, open_session
     from dva.db.repo import open_repo
@@ -197,15 +198,17 @@ def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
         console.print("[yellow]库内无该博主视频——先跑 dva discover[/yellow]")
         return stats
 
-    lock = SingleInstanceLock(cfg.paths.root / ".dva.lock")
-    if not lock.acquire():
+    owns_lock = lock is None
+    lock = lock or SingleInstanceLock(cfg.paths.root / ".dva.lock")
+    if owns_lock and not lock.acquire():
         console.print("[red]另一个 dva 进程正在运行（.dva.lock）——"
-                      "浏览器 profile 与数据库不能并行占用；删除锁文件可强制继续[/red]")
+                      "浏览器 profile 与数据库不能并行占用；请确认原任务结束后重试[/red]")
         return stats
     console.print(f"[bold]extract 开始：{len(batch)} 条 × steps={steps}[/bold]")
     delay = AdaptiveDelay(cfg.detail_delay)  # 自适应频控：异常退避，顺利回落
-    ctx = open_session(cfg)
+    ctx = None
     try:
+        ctx = open_session(cfg)
         for i, v in enumerate(batch, 1):
             aid = v["aweme_id"]
             try:
@@ -230,8 +233,12 @@ def run_extract(cfg, sec_uid: str, steps: tuple[str, ...] = ("captions",),
             if i < len(batch):
                 time.sleep(delay.sample())
     finally:
-        close_session(ctx)
-        lock.release()
+        try:
+            if ctx is not None:
+                close_session(ctx)
+        finally:
+            if owns_lock:
+                lock.release()
     return stats
 
 

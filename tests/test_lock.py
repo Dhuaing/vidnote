@@ -9,10 +9,14 @@ from dva.pipeline.lock import SingleInstanceLock
 def test_acquire_and_mutex(tmp_path):
     lock = SingleInstanceLock(tmp_path / ".dva.lock")
     assert lock.acquire() is True
-    assert lock.acquire() is False            # 持有中 → 互斥
+    assert lock.acquire() is False            # 同一实例重复获取 → 互斥
+    assert SingleInstanceLock(tmp_path / ".dva.lock").acquire() is False  # 同进程另一实例
     lock.release()
+    assert (tmp_path / ".dva.lock").exists()  # 稳定锁文件保留，不能 unlink
+    assert not lock.held()
     assert lock.acquire() is True             # 释放后可再取
     lock.release()
+    lock.release()                            # 重复释放幂等
 
 
 def test_release_idempotent(tmp_path):
@@ -27,6 +31,8 @@ def test_stale_lock_taken_over(tmp_path, monkeypatch):
                  encoding="utf-8")
     lock = SingleInstanceLock(p)
     assert lock.acquire() is True             # 陈旧锁直接接管
+    # Windows 字节锁会阻止其他句柄读取已锁区间，必须先释放再断言内容。
+    lock.release()
     assert json.loads(p.read_text("utf-8"))["pid"] != 999999
 
 

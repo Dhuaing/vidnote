@@ -13,8 +13,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
+import tempfile
 import time
 from pathlib import Path
 
@@ -24,12 +27,38 @@ log = logging.getLogger("dva.learn")
 def _sleep(sec: float) -> None:
     time.sleep(sec)  # 测试注入点
 
+
+def _fingerprint(value) -> str:
+    """稳定内容指纹：缓存只在来源、Prompt、模型或结构版本变化时失效。"""
+    payload = json.dumps(value, ensure_ascii=False, sort_keys=True,
+                         separators=(",", ":"), default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    """同目录临时文件 + replace，避免进程中断留下半截正式缓存。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=f".{path.name}.", suffix=".tmp", delete=False) as f:
+            tmp_name = f.name
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    finally:
+        if tmp_name and os.path.exists(tmp_name):
+            os.unlink(tmp_name)
+
 MANUAL_NAME = "AI编程一线实战手册.md"
 # deepseek-flash 最大输出 393k——32k 绰绰有余（终稿约 1.5 万字≈2 万 tok，截断基本绝迹）
 _MAX_TOKENS = 32768
 _TEMPERATURE = 0.2
 # 材料字符帽：flash 1M ctx 下 20 万字≈十几万 tok，绰绰有余；旧值 60000 会静默砍尾
 _NOTES_CAP = 200_000
+_CACHE_SCHEMA_VERSION = 2
 
 # Qwen2.5-7B 等小模型在 json_object 强制模式下会「偷懒」输出空 {"markdown": ""}
 # （DeepSeek 不受影响；裸调又输出纯 markdown 使 extract_json_block 失败）——
@@ -127,15 +156,23 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
     cache = cfg.paths.cache / "learn"
     cache.mkdir(parents=True, exist_ok=True)
 
-    # ---- map：分批提取三类材料（文件缓存，重跑零成本）----
-    # 缓存键带行数：转写集合增长（如 ASR 补齐后 74→367）自动失效旧缓存，
-    # 不会撞上旧批次内容（同一 sec 行数不同 = 批次划分与编号全变）
+    # ---- map：分批提取三类材料（内容寻址缓存）----
+    # 每批独立指纹：只让来源内容、顺序、模型或 Prompt 变化的批次失效。
     batch_size = 19
     batches = [rows[i:i + batch_size] for i in range(0, len(rows), batch_size)]
-    rkey = f"r{len(rows)}"
+    model_identity = {"model": lcfg.llm_model, "base_url": lcfg.llm_base_url,
+                      "mode": client.mode, "temperature": _TEMPERATURE,
+                      "max_tokens": _MAX_TOKENS}
     map_notes: list[str] = []
     for bi, batch in enumerate(batches, 1):
-        cf = cache / f"learn_map_{sec_uid[:24]}_{rkey}_{bi}.json"
+        batch_key = _fingerprint({
+            "schema": _CACHE_SCHEMA_VERSION,
+            "rows": batch,
+            "model": model_identity,
+            "system": _MAP_SYS,
+            "prompt": LEARN_MAP,
+        })[:20]
+        cf = cache / f"learn_map_{sec_uid[:24]}_{batch_key}.json"
         cached = None
         if cf.exists():
             try:
@@ -149,8 +186,8 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
             console.print(f"map {bi}/{len(batches)} ✓（缓存）")
             continue
         vid_list = "\n".join(
-            f"[V{(bi - 1) * batch_size + j}] 赞{r['digg_count']} 主题{r['theme']}："
-            f"{(r['desc'] or '')[:50]}\n转写：{r['full_text'][:1600]}"
+            f"[V{(bi - 1) * batch_size + j}] ID{r['aweme_id']} 赞{r['digg_count']} "
+            f"主题{r['theme']}：{(r['desc'] or '')[:50]}\n转写：{r['full_text'][:1600]}"
             for j, r in enumerate(batch, 1))
         msgs = [{"role": "system", "content": _MAP_SYS},
                 {"role": "user", "content": LEARN_MAP.format(
@@ -159,7 +196,7 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
         data, mode = client.chat_structured(msgs, None, purpose="map")
         if not (data and data.get("markdown")):
             raise RuntimeError(f"map 第 {bi} 批失败（mode={mode}）")
-        cf.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        _atomic_write(cf, json.dumps(data, ensure_ascii=False))
         map_notes.append(data["markdown"])
         console.print(f"map {bi}/{len(batches)} ✓（{len(data['markdown'])} 字，已缓存）")
 
@@ -170,9 +207,9 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
         for attempt in range(3):
             try:
                 resp = client.o.chat.completions.create(
-                    model=cfg.llm_model, messages=[{"role": "user", "content": prompt}],
+                    model=lcfg.llm_model, messages=[{"role": "user", "content": prompt}],
                     temperature=_TEMPERATURE, max_tokens=_MAX_TOKENS)
-                _record_usage(cfg, cfg.llm_model, getattr(resp, "usage", None), "reduce")
+                _record_usage(lcfg, lcfg.llm_model, getattr(resp, "usage", None), "reduce")
                 content = resp.choices[0].message.content or ""
                 reason = resp.choices[0].finish_reason or ""
                 if content.strip():
@@ -200,7 +237,7 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
         if len(md.strip()) < 200:
             raise RuntimeError(f"合并失败：输出过短（{len(md)} 字，finish={reason}）")
         if cache_name:
-            (cache / cache_name).write_text(md, encoding="utf-8")
+            _atomic_write(cache / cache_name, md)
         return md
 
     # ---- reduce：≤2 批直接进终稿；否则按体量均衡切成两半各自合并（防单侧过载）----
@@ -214,8 +251,16 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
             if acc * 2 >= total:        # 累计过半 → 在此切（i 前闭，i+1 起）
                 cut = i + 1
                 break
-        halves = [_merge(map_notes[:cut], LEARN_HALF, cache_name=f"learn_half_a_{sec_uid[:24]}_{rkey}.md"),
-                  _merge(map_notes[cut:], LEARN_HALF, cache_name=f"learn_half_b_{sec_uid[:24]}_{rkey}.md")]
+        half_a_key = _fingerprint({"schema": _CACHE_SCHEMA_VERSION,
+                                   "parts": map_notes[:cut], "prompt": LEARN_HALF,
+                                   "model": model_identity})[:20]
+        half_b_key = _fingerprint({"schema": _CACHE_SCHEMA_VERSION,
+                                   "parts": map_notes[cut:], "prompt": LEARN_HALF,
+                                   "model": model_identity})[:20]
+        halves = [_merge(map_notes[:cut], LEARN_HALF,
+                         cache_name=f"learn_half_a_{sec_uid[:24]}_{half_a_key}.md"),
+                  _merge(map_notes[cut:], LEARN_HALF,
+                         cache_name=f"learn_half_b_{sec_uid[:24]}_{half_b_key}.md")]
     md, reason = _plain(LEARN_FINAL.format(
         notes=("\n\n---\n\n".join(halves))[:_NOTES_CAP],
         total=len(rows), toc=TOC_SPEC))
@@ -238,8 +283,8 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
     out_dir = cfg.paths.reports / sec_uid[:24]
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / MANUAL_NAME
-    path.write_text(md.strip() + "\n", encoding="utf-8")
-    repo.save_learn(sec_uid, cfg.llm_model, len(rows), md, path)
+    _atomic_write(path, md.strip() + "\n")
+    repo.save_learn(sec_uid, lcfg.llm_model, len(rows), md, path)
     console.print(f"[bold]手册已生成：{path}（{len(md)} 字）[/bold]")
     return path
 
@@ -255,12 +300,12 @@ def _load_rows(repo, sec_uid: str) -> list[dict]:
     """有转写且有摘要的视频，按赞排序（赞高≈信息密度高的排在批次前面）。"""
     rows = repo.conn.execute(
         """
-        SELECT v.desc, v.digg_count, s.theme, t.full_text
+        SELECT v.aweme_id, v.desc, v.digg_count, s.theme, t.full_text
         FROM videos v
         JOIN summaries s ON s.aweme_id = v.aweme_id
         JOIN transcripts t ON t.aweme_id = v.aweme_id
         WHERE v.sec_uid = ? AND t.full_text != '' AND s.status = 'structured'
-        ORDER BY v.digg_count DESC
+        ORDER BY v.digg_count DESC, v.aweme_id ASC
         """,
         (sec_uid,),
     ).fetchall()

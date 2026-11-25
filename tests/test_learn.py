@@ -125,6 +125,70 @@ def test_learn_model_learn_empty_inherits_global(cfg, monkeypatch, tmp_path):
     assert all(c["model"] == "Qwen/Qwen2.5-7B-Instruct" for c in fake.calls)
 
 
+def test_learn_reduce_usage_and_db_use_learn_model(cfg, monkeypatch, tmp_path):
+    """全局模型与 Learn 模型不同时，Map/Reduce/落库统一使用 Learn 配置。"""
+    import dataclasses
+    import dva.nlp.learn as ln
+
+    cfg = dataclasses.replace(
+        cfg,
+        llm_model="Qwen/Qwen2.5-7B-Instruct",
+        llm_base_url="https://global.example/v1",
+        llm_model_learn="deepseek-ai/DeepSeek-V4.1-Flash",
+        llm_base_url_learn="https://learn.example/v1",
+    )
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    fake = FakeCompletions()
+    clients = []
+
+    def fake_openai(**kwargs):
+        clients.append(kwargs)
+        return type("O", (), {"chat": type("C", (), {"completions": fake})()})()
+
+    usage_records = []
+    monkeypatch.setenv("DVA_LLM_KEY_LEARN", "learn-key")
+    monkeypatch.setattr("openai.OpenAI", fake_openai)
+    monkeypatch.setattr("dva.nlp.client._record_usage",
+                        lambda cfg_, model, usage, purpose:
+                        usage_records.append((cfg_.llm_model, model, purpose)))
+    monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+
+    ln.build_manual(cfg, "sec-test", console=silent)
+
+    assert clients and clients[0]["base_url"] == "https://learn.example/v1"
+    assert all(call["model"] == "deepseek-ai/DeepSeek-V4.1-Flash"
+               for call in fake.calls)
+    saved = repo.conn.execute(
+        "SELECT model FROM learn_manuals WHERE sec_uid='sec-test'").fetchone()
+    assert saved["model"] == "deepseek-ai/DeepSeek-V4.1-Flash"
+    assert usage_records and all(
+        cfg_model == model == "deepseek-ai/DeepSeek-V4.1-Flash"
+        for cfg_model, model, _purpose in usage_records)
+
+
+def test_map_cache_invalidates_when_transcript_changes(cfg, monkeypatch, tmp_path):
+    """相同视频数量但转写内容改变，必须重新生成 Map。"""
+    import dva.nlp.learn as ln
+
+    repo = Repo(connect(tmp_path / "t.db"))
+    _seed(repo)
+    fake = FakeCompletions()
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
+        "O", (), {"chat": type("C", (), {"completions": fake})()})())
+    monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+
+    ln.build_manual(cfg, "sec-test", console=silent)
+    first_calls = len(fake.calls)
+    repo.set_transcript(Transcript(aweme_id="a0", source="asr",
+                                   full_text="转写内容发生了变化"))
+    ln.build_manual(cfg, "sec-test", console=silent)
+    assert len(fake.calls) == first_calls + 2  # 新 Map + 新终稿
+
+
 def test_build_manual_continues_on_truncation(cfg, monkeypatch, tmp_path):
     """终稿 finish_reason=length → 自动续写拼接。"""
     import dva.nlp.learn as ln
@@ -192,6 +256,7 @@ def test_map_cache_reuse(cfg, monkeypatch, tmp_path):
     ln.build_manual(cfg, "sec-test", console=silent)
     # 第二次：map 走缓存不再调用，只有终稿 1 次
     assert len(fake.calls) == n_first + 1
+    assert not list((cfg.paths.cache / "learn").glob("*.tmp"))
 
 
 def test_map_cache_corruption_self_heals(cfg, monkeypatch, tmp_path):
@@ -208,8 +273,9 @@ def test_map_cache_corruption_self_heals(cfg, monkeypatch, tmp_path):
 
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     ln.build_manual(cfg, "sec-test", console=silent)  # 首跑：落缓存
-    cf = cfg.paths.cache / "learn" / "learn_map_sec-test_r3_1.json"
-    assert cf.exists()
+    cache_files = list((cfg.paths.cache / "learn").glob("learn_map_sec-test_*.json"))
+    assert len(cache_files) == 1
+    cf = cache_files[0]
     cf.write_text('{"markdown": "半截写入', encoding="utf-8")  # 模拟损坏
 
     path = ln.build_manual(cfg, "sec-test", console=silent)  # 重跑：应重建而非崩

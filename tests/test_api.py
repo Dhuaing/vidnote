@@ -60,7 +60,7 @@ def test_extract_job_lifecycle(client, monkeypatch, tmp_path):
     monkeypatch.setattr("dva.browser.session.open_session", lambda cfg: object())
     monkeypatch.setattr("dva.browser.session.close_session", lambda ctx: None)
 
-    def fake_extract(cfg_, sec_uid, steps=(), limit=0, console=None):
+    def fake_extract(cfg_, sec_uid, steps=(), limit=0, console=None, lock=None):
         console.print("进度行1")
         return {"done": 2}
 
@@ -71,6 +71,36 @@ def test_extract_job_lifecycle(client, monkeypatch, tmp_path):
     s = _wait_job(c, r.json()["job_id"])
     assert s["status"] == "done" and s["result"] == {"done": 2}
     assert "进度行1" in "\n".join(s["lines"])
+
+
+def test_discover_reserves_browser_lock_for_background_job(client, monkeypatch):
+    """discover 在线程启动前取得锁；同一 Profile 的第二个任务立即 409。"""
+    import threading
+
+    c, cfg, repo = client
+    entered = threading.Event()
+    finish = threading.Event()
+    monkeypatch.setattr("dva.browser.profile.resolve_target", lambda t: "sec-test")
+    monkeypatch.setattr("dva.browser.session.open_session", lambda cfg: object())
+    monkeypatch.setattr("dva.browser.session.close_session", lambda ctx: None)
+
+    def collect(*args, **kwargs):
+        entered.set()
+        assert finish.wait(3)
+        return None, []
+
+    monkeypatch.setattr("dva.browser.post_list.open_profile_and_collect", collect)
+    first = c.post("/api/bloggers", json={"target": "sec-test"})
+    assert first.status_code == 200
+    assert entered.wait(2)
+    second = c.post("/api/bloggers", json={"target": "sec-test"})
+    assert second.status_code == 409
+    extract = c.post("/api/extract", json={"target": "sec-test"})
+    assert extract.status_code == 409  # discover 与 extract 共用同一把锁
+    finish.set()
+    status = _wait_job(c, first.json()["job_id"])
+    assert status["status"] == "done"
+    assert not __import__("dva.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".dva.lock").held()
 
 
 def test_extract_parallel_flag_routes(client, monkeypatch, tmp_path):
@@ -146,3 +176,94 @@ def test_job_404_after_restart(client):
     c, cfg, repo = client
     JOBS.clear()
     assert c.get("/api/jobs/j1").status_code == 404
+
+
+def test_discover_releases_lock_even_if_browser_close_fails(client, monkeypatch):
+    """discover 的 close_session 抛异常时，后台 job 仍须释放浏览器锁。"""
+    c, cfg, repo = client
+    monkeypatch.setattr("dva.browser.profile.resolve_target", lambda t: "sec-test")
+    monkeypatch.setattr("dva.browser.session.open_session", lambda _cfg: object())
+    monkeypatch.setattr("dva.browser.post_list.open_profile_and_collect",
+                        lambda *a, **k: (None, []))
+
+    def fail_close(_ctx):
+        raise RuntimeError("browser close failed")
+
+    monkeypatch.setattr("dva.browser.session.close_session", fail_close)
+    response = c.post("/api/bloggers", json={"target": "sec-test"})
+    assert response.status_code == 200
+    status = _wait_job(c, response.json()["job_id"])
+    assert status["status"] == "error"
+    lock_type = __import__("dva.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock
+    assert not lock_type(cfg.paths.root / ".dva.lock").held()
+
+
+def test_job_progress_buffer_is_bounded():
+    import dva.api as api
+
+    api.JOBS.clear()
+    job = api.Job("test")
+    console = job.console()
+    for i in range(api._MAX_JOB_LINES + 25):
+        console.print(f"line-{i}")
+    state = job.summary()
+    assert len(job.lines) == api._MAX_JOB_LINES
+    assert len(state["lines"]) == 50
+    assert state["lines"][-1] == f"line-{api._MAX_JOB_LINES + 24}"
+
+
+def test_job_retention_prunes_only_finished_jobs(monkeypatch):
+    import dva.api as api
+
+    api.JOBS.clear()
+    monkeypatch.setattr(api, "_MAX_RETAINED_JOBS", 3)
+    first = api.Job("old-finished")
+    first.finish("done")
+    running = api.Job("running")
+    newest = api.Job("newest")
+    assert first.id in api.JOBS
+    assert running.id in api.JOBS
+    assert newest.id in api.JOBS
+    # 新任务到来且达到上限时，优先淘汰最旧的已结束任务。
+    extra = api.Job("extra-running")
+    assert first.id not in api.JOBS
+    assert running.id in api.JOBS and extra.id in api.JOBS
+
+
+def test_api_query_helpers_are_repo_backed_and_close_connections(client, monkeypatch):
+    """查询端点只经 Repo，且每次请求关闭本次 SQLite 连接。"""
+    import dva.db.repo as repo_mod
+    original_open_repo = repo_mod.open_repo
+    c, cfg, real_repo = client
+
+    class TrackingConn:
+        def __init__(self, real):
+            self.real = real
+            self.closed = False
+        def close(self):
+            self.closed = True
+            self.real.close()
+
+    trackers = []
+    class WrappedRepo:
+        def __init__(self, real): self.real = real
+        def bloggers(self): return self.real.bloggers()
+        def status_stats(self, sec_uid): return self.real.status_stats(sec_uid)
+        def video_count(self, sec_uid): return self.real.video_count(sec_uid)
+        def summary_count(self, sec_uid): return self.real.summary_count(sec_uid)
+        def videos_with_summary(self, sec_uid, *, limit=50, offset=0):
+            return self.real.videos_with_summary(sec_uid, limit=limit, offset=offset)
+        def latest_learn(self, sec_uid): return self.real.latest_learn(sec_uid)
+
+    def fake_open_repo(path):
+        conn, repo = original_open_repo(path)
+        tracker = TrackingConn(conn)
+        trackers.append(tracker)
+        return tracker, WrappedRepo(repo)
+
+    monkeypatch.setattr(repo_mod, "open_repo", fake_open_repo)
+    assert c.get("/api/bloggers").status_code == 200
+    assert c.get("/api/bloggers/sec-test/status").status_code == 200
+    assert c.get("/api/bloggers/sec-test/videos").status_code == 200
+    assert c.get("/api/bloggers/sec-test/learn").status_code == 404
+    assert trackers and all(t.closed for t in trackers)

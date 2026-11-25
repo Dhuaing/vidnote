@@ -214,3 +214,38 @@ def test_run_extract_catchall_records_failing_step(repo, cfg, monkeypatch):
         "SELECT step, status, error FROM task_state WHERE aweme_id=?", (AID,)).fetchone()
     assert row["step"] == "asr" and row["status"] == "error"
     assert "ASR 崩了" in row["error"]
+
+
+def test_run_extract_releases_lock_when_session_initialization_fails(repo, cfg, monkeypatch):
+    """浏览器初始化失败也必须释放已取得的单实例锁。"""
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": AID, "desc": "x", "duration": 60}, sec_uid="sec-test")])
+    monkeypatch.setattr("dva.db.repo.open_repo", lambda p: (None, repo))
+
+    def fail_open(_cfg):
+        raise RuntimeError("browser startup failed")
+
+    monkeypatch.setattr("dva.browser.session.open_session", fail_open)
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    with pytest.raises(RuntimeError, match="browser startup failed"):
+        state.run_extract(cfg, "sec-test", steps=("asr",), console=silent)
+    assert not __import__("dva.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".dva.lock").held()
+
+
+def test_run_extract_releases_lock_when_session_close_fails(repo, cfg, monkeypatch):
+    """浏览器关闭异常也不能阻止 finally 释放锁。"""
+    repo.upsert_videos([VideoMeta.from_raw(
+        {"aweme_id": AID, "desc": "x", "duration": 60}, sec_uid="sec-test")])
+    monkeypatch.setattr("dva.db.repo.open_repo", lambda p: (None, repo))
+    monkeypatch.setattr("dva.browser.session.open_session", lambda _cfg: object())
+
+    def fail_close(_ctx):
+        raise RuntimeError("browser close failed")
+
+    monkeypatch.setattr("dva.browser.session.close_session", fail_close)
+    monkeypatch.setattr(state, "extract_one", lambda *a, **k: "done")
+    monkeypatch.setattr(state.time, "sleep", lambda _s: None)
+    silent = type("C", (), {"print": lambda self, *a, **k: None})()
+    with pytest.raises(RuntimeError, match="browser close failed"):
+        state.run_extract(cfg, "sec-test", steps=("asr",), console=silent)
+    assert not __import__("dva.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".dva.lock").held()

@@ -122,11 +122,17 @@ def discover(target: str, max_videos: int = typer.Option(100, "--max", help="最
     from dva.browser.session import close_session, open_session
     from dva.config import load_config
     from dva.db.repo import open_repo
+    from dva.pipeline.lock import SingleInstanceLock
 
     cfg = load_config()
     sec_uid = resolve_target(target)
-    ctx = open_session(cfg)
+    lock = SingleInstanceLock(cfg.paths.root / ".dva.lock")
+    if not lock.acquire():
+        console.print("[red]另一个 dva 浏览器任务正在运行（.dva.lock）[/red]")
+        raise typer.Exit(code=1)
+    ctx = None
     try:
+        ctx = open_session(cfg)
         profile, metas = open_profile_and_collect(ctx, sec_uid, cfg, max_videos, console)
         _conn, repo = open_repo(cfg.paths.db)
         if profile:
@@ -143,7 +149,11 @@ def discover(target: str, max_videos: int = typer.Option(100, "--max", help="最
                 f"，差 {diff}（阈值 {threshold}）[/{color}]"
             )
     finally:
-        close_session(ctx)
+        try:
+            if ctx is not None:
+                close_session(ctx)
+        finally:
+            lock.release()
 
 
 @app.command()
