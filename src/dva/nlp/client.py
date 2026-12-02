@@ -1,9 +1,9 @@
 """LLM 客户端（实现文档 B.13）：能力探测三档 + 结构化调用 + 重试/降级。
 
 - 能力档位：json_schema > json_object > prompt_fallback（探测一次，7 天缓存）；
-- chat_structured：3 次指数退避（限流/SDK 错）→ LLMSDKFailed；
+- chat_structured：3 次指数退避（请求错误/无效 JSON/字段校验失败）→ LLMSDKFailed；
 - 拒答也是合法终态：(None, "refused")，调用方落 SummaryDegraded，不重试到死。
-- 消费方约定：必须同时拿到 (data, mode)——data=None 时按 mode 落降级，不冒异常。
+- 消费方约定：拒答返回 (None, "refused")；无效响应重试耗尽后抛 LLMSDKFailed，由消费方落降级或停止。
 """
 
 from __future__ import annotations
@@ -107,13 +107,18 @@ class LLMClient:
 
     def chat_structured(self, msgs: list[dict], schema: dict | None,
                         model: str | None = None, purpose: str = "video",
-                        max_tokens: int | None = None) -> tuple[dict | None, str]:
-        """消息 + JSON schema → (data, mode)。限流重试 3 次；拒答 (None,"refused")。
+                        max_tokens: int | None = None,
+                        required_nonempty: tuple[str, ...] = ()) -> tuple[dict | None, str]:
+        """消息 + JSON schema → (data, mode)。请求/JSON/字段校验失败均重试 3 次。
+
+        被内容安全策略拒绝时返回 (None, "refused")；required_nonempty 用于要求指定
+        字段为非空字符串，避免把语法正确但无有效内容的 JSON 当作成功结果。
 
         purpose：用途标记（probe/video/map/reduce），随 usage 记账（P9/P13）。
         max_tokens：长输出场景显式抬高（默认 4k，长文档合并会被截断）。
         """
         model = model or self.cfg.llm_model
+        last_error: Exception | None = None
         for attempt in range(3):
             try:
                 kwargs: dict = {}
@@ -128,17 +133,32 @@ class LLMClient:
                     model=model, messages=msgs, temperature=0.2, **kwargs)
                 _record_usage(self.cfg, model, getattr(resp, "usage", None), purpose)
                 choice = resp.choices[0]
-                content = choice.message.content
+                message = choice.message
+                content = message.content
                 finish = getattr(choice, "finish_reason", None) or ""
-                if not content or not content.strip() or finish == "content_filter":
+                if finish == "content_filter" or getattr(message, "refusal", None):
                     return None, "refused"  # 拒答：合法终态
-                return extract_json_block(content), self.mode
+                if not content or not content.strip():
+                    raise ValueError(f"模型返回空内容（finish={finish or 'unknown'}）")
+                data = extract_json_block(content)
+                if data is None:
+                    raise ValueError(
+                        f"响应无法解析为 JSON（字符数={len(content)}，finish={finish or 'unknown'}）")
+                if not isinstance(data, dict):
+                    raise ValueError("响应 JSON 顶层不是对象")
+                for field in required_nonempty:
+                    value = data.get(field)
+                    if not isinstance(value, str) or not value.strip():
+                        raise ValueError(f"响应缺少非空字符串字段 {field!r}")
+                return data, self.mode
             except LLMRefused:
                 return None, "refused"
             except Exception as exc:  # noqa: BLE001 —— 限流/网络/SDK 错 → 退避重试
-                log.warning("chat 失败（第 %d 次）: %s", attempt + 1, str(exc)[:150])
-                _sleep(2 ** attempt * 5)
-        raise LLMSDKFailed("重试 3 次耗尽")
+                last_error = exc
+                log.warning("chat 失败（第 %d/3 次）: %s", attempt + 1, str(exc)[:150])
+                if attempt < 2:
+                    _sleep(2 ** attempt * 5)
+        raise LLMSDKFailed(f"重试 3 次耗尽；最后错误：{last_error}") from last_error
 
 
 def _record_usage(cfg, model: str, usage, purpose: str) -> None:

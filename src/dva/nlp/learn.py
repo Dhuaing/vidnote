@@ -1,14 +1,13 @@
-"""《AI 编程一线实战手册》合成（dva learn）：从口播转写提取一线实战经验。
+"""《创作者经验学习手册》合成（dva learn）：从内容中提取可学习、可溯源的经验。
 
-与账号级报告的区别：报告视角=博主（诊断账号，已于 2026-11-08 按用户需求移除），
-本模块视角=学习者（学走经验）。产物四章：AI 编程设计（最重）/
-需求理解与梳理（重）/问题→解法（重）/个人经验与判断（中）。
+不预设创作者所属行业或固定章节。模型从视频材料中归纳主题，覆盖实践流程、问题解决、
+决策依据、团队与产品经验、个人判断等跨行业知识；最终目录按当前材料的主题生成。
 
 管线（diag_learn_notes.py 验证版转正）：
-  map：转写分批 → 提取三类材料（A 设计经验/B 问题→解法/C 个人判断），结果落缓存
+  map：转写分批 → 提取跨行业经验条目，结果落缓存
   reduce：两级半程合并（缓存）→ 终稿纯文本直连（JSON 包装超长截断即全废）
   续写：finish_reason=="length" 时从尾部上下文续写拼接（最多 2 轮）
-  落盘：reports/{sec[:24]}/AI编程一线实战手册.md + learn_manuals 表
+  落盘：reports/{sec[:24]}/创作者经验学习手册.md + learn_manuals 表
 """
 
 from __future__ import annotations
@@ -52,71 +51,75 @@ def _atomic_write(path: Path, content: str) -> None:
         if tmp_name and os.path.exists(tmp_name):
             os.unlink(tmp_name)
 
-MANUAL_NAME = "AI编程一线实战手册.md"
-# deepseek-flash 最大输出 393k——32k 绰绰有余（终稿约 1.5 万字≈2 万 tok，截断基本绝迹）
+MANUAL_NAME = "创作者经验学习手册.md"
+# 留足终稿输出空间；不同模型的实际上限由服务端决定，截断时走续写流程。
 _MAX_TOKENS = 32768
 _TEMPERATURE = 0.2
-# 材料字符帽：flash 1M ctx 下 20 万字≈十几万 tok，绰绰有余；旧值 60000 会静默砍尾
+# 对输入材料设统一字符帽，避免合并阶段意外构造过大的请求。
 _NOTES_CAP = 200_000
-_CACHE_SCHEMA_VERSION = 2
+_CACHE_SCHEMA_VERSION = 3
 
-# Qwen2.5-7B 等小模型在 json_object 强制模式下会「偷懒」输出空 {"markdown": ""}
-# （DeepSeek 不受影响；裸调又输出纯 markdown 使 extract_json_block 失败）——
-# 一句强制非空的 system 消息修掉（2026-11-16 硅基流动免费档实测 14s/批恢复正常）
-_MAP_SYS = ("你是 JSON 输出引擎：markdown 键的值必须是完整正文长字符串，"
-            "禁止输出空字符串、占位符或省略内容。")
+_MAP_SYS = ("你是严谨的经验知识抽取器。只依据用户提供的视频材料提取内容，"
+            "按要求返回 JSON；markdown 字段必须包含实际提取到的条目，不得为空。")
 
-LEARN_MAP = """你是 AI 工程实战经验的整理员。下面是抖音一位一线 AI 编程实战博主（带团队转AI的技术负责人）的若干条视频完整口播转写。
-从中提取三类材料，供一线开发者学习：
+LEARN_MAP = """你是跨行业经验整理员。下面是同一位创作者的若干条视频口播转写。创作者的行业、岗位和表达习惯未知；不要预设领域，不要只筛某一个行业的话题。目标是整理出读者能学习和复用的真实经验。
 
-【A 设计经验】AI 编程具体怎么设计/怎么做：方案与架构怎么定、权限怎么给、窗口怎么开、监督机制怎么搭、验收标准怎么定、SOP 与业务流程怎么设计拆解、完整的 vibe coding 工作步骤、编程思想。要具体到可直接照做。
-【B 问题→解法】一线实战中真实遇到的问题：格式固定为「问题/症状 → 原因 → 具体解法 → 效果/验证」。如：Agent 跑偏、只聊不干、模型降智、需求理解偏差、系统兼容、上下文遗忘、并行失控等。
-【C 个人判断】他以一线体感给出的观点和判断（带数字的优先），如效率度量、成本数字、选型原则。标注（个人经验）。
+从中提取三类材料：创作者明确分享的经验、创作者的个人判断，以及为了便于学习而做的编辑归纳。每条经验可涉及以下方面，但不限制于这些类型：
+- 流程与实践：事情如何推进、具体步骤、协作方式、工具或方法
+- 问题与解决：问题/症状 → 已说明的原因 → 采取的做法 → 结果或验证
+- 决策与权衡：当时的目标、选择、考虑因素、取舍及后果
+- 产品、团队与管理：需求判断、用户价值、组织协作、带人和交付经验
+- 个人经验与判断：创作者明确表达的原则、观察、数字和适用条件
+- 其他值得学习的行业知识或经验
+
+每条尽量写清：经验要点、发生背景、具体做法或推理、结果/验证、适用条件或局限、来源。
+材料未说明的原因、效果或条件要写“原视频未说明”，不得自行补全。区分创作者明确说法、个人体感和你为方便阅读所做的归纳；不能把归纳包装成创作者原话或事实。不同视频观点冲突时分别保留并标明来源，不要强行统一。
 
 要求：
-1. 只收具体干货，空泛正确的废话（如"要重视需求"没有做法）不收
-2. 转写有语音识别错别字（"阿里佩"=支付宝、"ABD"=ADB、"是丢掉"=Studio），用正确术语表达
-3. 每条末尾标来源 (V+序号)
-4. 忽略纯生活/节日/硬件损耗/软著/账号找回内容
+1. 优先保留具体做法、案例、数字、判断依据和失败教训；空泛口号不单独收录。
+2. 只在上下文足以确认时纠正语音识别错词；专有名词不确定时保留原文并标注“疑似”。
+3. 每条经验末尾保留对应来源编号，格式如 (V3,V44)；编号必须来自本次输入。
+4. 不因与其他条目不相关而删除有学习价值的材料；明显与经验分享无关的内容可以略过。
+5. 不要为了填满上述类型而编造条目。结果用清楚、精炼的中文 Markdown。
 
 本次输入是{start}~{end}号视频。视频列表：
 {videos}
 
 输出 JSON {{"markdown": "..."}}"""
 
-TOC_SPEC = """全书结构（固定，按此权重组织）：
-  第一章 AI 编程怎么设计【最重】：方案设计与架构决策 / 权限与授权 / 多窗口协作 / 监督与纠偏机制 / 验收标准 / vibe coding 完整工作流步骤 / 编程思想
-  第二章 需求理解与梳理【重】：怎么读需求 / 边界界定 / SOP 与业务流程拆解设计 / 需求交接（AI传AI）/ 真实数据验收
-  第三章 问题→解法手册【重】：每条格式「症状 → 原因 → 具体解法 → 验证」，按主题分组
-  第四章 个人经验与判断：一线体感、量化数字、选型原则（每条标注（个人经验））"""
-
-LEARN_HALF = """你是 AI 工程实战经验整理员。把下面两批材料做第一轮合并：按【A设计经验/B问题解法/C个人判断】归类去重（同一方法多条视频讲过合并来源如 (V3,V44)），保留全部具体步骤/数字/工具名/来源，不要缩写内容。用中文 markdown。
+LEARN_HALF = """你是跨行业经验知识编辑。把下面两组视频经验材料做第一轮合并（语义合并）：
+- 合并实质相同的经验，合并来源编号；保留有意义的不同背景、做法、数字与结果。
+- 按材料自然形成的主题组织，不使用预设行业目录。
+- 保留具体步骤、工具、决策依据、适用条件、限制和失败教训，不要缩写到失去可操作性。
+- 不新增原材料没有支持的结论；材料冲突时分别说明并保留来源。
+- 区分创作者明确观点、个人体感与编辑归纳。每条保留来源编号（如 V3,V44）。
+用简洁中文 Markdown。
 
 {notes}
 """
 
-LEARN_FINAL = """你是 AI 工程实战经验整理员。以下是一位一线 AI 编程博主 {total} 条视频的经验材料（已第一轮合并，两份）。
-合成一本《AI 编程一线实战手册》：
+LEARN_FINAL = """你是跨行业经验知识编辑。以下是同一位创作者 {total} 条有转写视频的经验材料，已完成第一轮合并。请合成一本《创作者经验学习手册》，让读者无需逐条看完视频，也能学习创作者分享的经验。
 
-{toc}
+目录由材料本身决定：先识别反复出现且有学习价值的主题，再据此拟定简洁目录。不要套用固定行业目录，也不要因为创作者所属行业（如能从材料判断）而删掉其他经验。
 
 要求：
-1. 所有材料归入对应章节，A类进第一/二章，B类进第三章，C类进第四章；重复的合并来源
-2. 同一判断/规律只出现一次——后文严禁复述前文已写过的条目
-3. 章内条目按 基础→进阶 排序；保留全部具体数字和工具名
-4. 每条必须具体可用：有做法/有步骤/有数字；空泛废话直接删除
-5. 用中文 markdown，全文 6000~9000 字，宁可精炼不注水
+1. 覆盖材料中有价值的流程做法、问题解决、决策权衡、产品/团队/管理经验、个人判断及其他重要主题；可按材料实际情况增删或合并章节。
+2. 同一经验只集中讲一次；多条视频讲过的内容合并来源。观点变化或冲突时按来源分别呈现，不强行调和。
+3. 问题解决条目尽量按“背景/症状 → 创作者说明的原因 → 做法 → 结果/验证 → 适用条件”组织。材料未说明的部分明确标注，不推测。
+4. 保留数字、案例、工具和决策依据的原始语境；创作者的个人体感标明“个人经验/观点”，不要写成普遍事实。
+5. 每个具体经验条目都要有来源编号（V+序号），只能使用输入中出现过的编号。不得制造经历、因果关系、结果或引用。
+6. 语言清楚、便于学习和查找；删去空话但保留关键细节。根据材料量决定篇幅，不凑字数。
 
 {notes}
 """
 
-LEARN_CONT = """你在续写一本《AI 编程一线实战手册》。以下是已有正文的最后部分：
+LEARN_CONT = """你正在续写《创作者经验学习手册》。以下是已有正文的最后部分：
 
 {tail}
 
 任务：从中断处继续写，衔接已有条目编号与文风，写到材料自然结束为止。只写后续内容，不要重复已有正文。用中文 markdown，直接输出正文。"""
 
-LEARN_REPAIR = """以下是一本《AI 编程一线实战手册》全文。该博主实际只有 {total} 条视频，合法来源编号是 V1~V{total}，
+LEARN_REPAIR = """以下是《创作者经验学习手册》全文。创作者本次有 {total} 条可用视频，合法来源编号是 V1~V{total}，
 但文中出现了超出范围的来源标注（如 V{vmax}）——这些条目不可溯源，多为模型编造的泛泛内容。
 
 任务：
@@ -133,15 +136,13 @@ LEARN_REPAIR = """以下是一本《AI 编程一线实战手册》全文。该�
 def build_manual(cfg, sec_uid: str, console=None) -> Path:
     """全量合成：map（缓存）→ 两级 reduce（终稿纯文本+续写）→ 落盘落库。
 
-    LLM 后端分层（2026-11-16）：免费档（硅基流动 Qwen2.5-7B）过金标准（15/15）后
-    可当 summarize 默认，但 learn map 实测提炼质量明显低于 deepseek-flash
-    （材料空泛复述、数字全丢，reduce 无法补救）——learn 固定走
-    model_learn/base_url_learn（默认 deepseek-flash），key 优先 DVA_LLM_KEY_LEARN。
+    learn 使用 model_learn/base_url_learn 配置；密钥优先 DVA_LLM_KEY_LEARN，未设置时
+    回落到 DVA_LLM_KEY。每批成功后写入内容寻址缓存，失败批次可单独重试。
     """
     from dataclasses import replace
 
     from dva.config import require_llm_key
-    from dva.nlp.client import LLMClient, _record_usage
+    from dva.nlp.client import LLMSDKFailed, LLMClient, _record_usage
 
     console = console or _quiet()
     _conn, repo = _open_repo(cfg.paths.db)
@@ -156,7 +157,7 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
     cache = cfg.paths.cache / "learn"
     cache.mkdir(parents=True, exist_ok=True)
 
-    # ---- map：分批提取三类材料（内容寻址缓存）----
+    # ---- map：分批提取经验条目（内容寻址缓存）----
     # 每批独立指纹：只让来源内容、顺序、模型或 Prompt 变化的批次失效。
     batch_size = 19
     batches = [rows[i:i + batch_size] for i in range(0, len(rows), batch_size)]
@@ -193,9 +194,18 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
                 {"role": "user", "content": LEARN_MAP.format(
             start=(bi - 1) * batch_size + 1,
             end=(bi - 1) * batch_size + len(batch), videos=vid_list)}]
-        data, mode = client.chat_structured(msgs, None, purpose="map")
+        console.print(f"map {bi}/{len(batches)} 调用模型（本批未缓存）…")
+        try:
+            data, mode = client.chat_structured(
+                msgs, None, purpose="map", required_nonempty=("markdown",))
+        except LLMSDKFailed as exc:
+            raise RuntimeError(
+                f"map 第 {bi}/{len(batches)} 批调用失败；该批未写入缓存，重跑会重试本批。{exc}") from exc
         if not (data and data.get("markdown")):
-            raise RuntimeError(f"map 第 {bi} 批失败（mode={mode}）")
+            detail = "模型拒答或没有返回可用数据" if mode == "refused" else "响应未提供有效 markdown"
+            raise RuntimeError(
+                f"map 第 {bi}/{len(batches)} 批失败（mode={mode}）：{detail}；"
+                "该批未写入缓存，修复后重跑会从此批继续。")
         _atomic_write(cf, json.dumps(data, ensure_ascii=False))
         map_notes.append(data["markdown"])
         console.print(f"map {bi}/{len(batches)} ✓（{len(data['markdown'])} 字，已缓存）")
@@ -218,9 +228,12 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
             except Exception as exc:  # noqa: BLE001
                 last = exc
             wait = 5 * 2 ** attempt
-            log.warning("learn 终稿调用失败（第 %d 次）：%s —— %ds 后重试",
-                        attempt + 1, last, wait)
-            _sleep(wait)
+            if attempt < 2:
+                log.warning("learn 终稿调用失败（第 %d/3 次）：%s —— %ds 后重试",
+                            attempt + 1, last, wait)
+                _sleep(wait)
+            else:
+                log.error("learn 终稿调用失败（第 3/3 次）：%s", last)
         raise RuntimeError(f"learn 终稿调用重试耗尽: {last}") from last
 
     def _merge(parts: list[str], template: str, cache_name: str | None = None, **kw) -> str:
@@ -233,6 +246,7 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
                 log.warning("learn 合并缓存损坏（过短），重建（%s）", cf.name)
                 cf.unlink(missing_ok=True)
         notes = "\n\n---\n\n".join(parts)
+        console.print("合并经验材料，调用模型…")
         md, reason = _plain(template.format(notes=notes[:_NOTES_CAP], **kw))
         if len(md.strip()) < 200:
             raise RuntimeError(f"合并失败：输出过短（{len(md)} 字，finish={reason}）")
@@ -261,15 +275,17 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
                          cache_name=f"learn_half_a_{sec_uid[:24]}_{half_a_key}.md"),
                   _merge(map_notes[cut:], LEARN_HALF,
                          cache_name=f"learn_half_b_{sec_uid[:24]}_{half_b_key}.md")]
+    console.print("生成经验学习手册终稿，调用模型…")
     md, reason = _plain(LEARN_FINAL.format(
         notes=("\n\n---\n\n".join(halves))[:_NOTES_CAP],
-        total=len(rows), toc=TOC_SPEC))
+        total=len(rows)))
     if len(md.strip()) < 200:
         raise RuntimeError(f"合并失败：输出过短（{len(md)} 字，finish={reason}）")
     # 输出打满上限被截断（finish=length）→ 从尾部上下文续写拼接（纯文本截断只丢尾，可续）
     for _ in range(2):
         if reason != "length":
             break
+        console.print("终稿达到输出上限，调用模型续写…")
         cont, reason = _plain(LEARN_CONT.format(tail=md[-3000:]))
         md += cont
         log.info("learn 终稿截断，已续写 %d 字", len(cont))
