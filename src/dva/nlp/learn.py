@@ -133,6 +133,150 @@ LEARN_REPAIR = """以下是《创作者经验学习手册》全文。创作者�
 {notes}"""
 
 
+# ---- 知识条目提取（实现文档 K.2，T-K1.2）---------------------------------
+
+_POINTS_SCHEMA_VERSION = 1
+_POINTS_BREAKER = 5   # 连续 N 条 degraded → 中止本轮（LLM 疑似不可用，复用 summarize 熔断）
+
+
+def extract_points_cached(client, row: dict, full_text: str, ocrs: list, cache: Path,
+                          model_identity: dict, sec_uid: str) -> tuple[str, list, bool]:
+    """单视频条目提取（per-video 内容寻址缓存）。返回 (status, points, from_cache)。
+
+    status ∈ structured(≥1条)/empty(0条)/refused/degraded。structured/empty 写缓存
+    （empty 也缓存——无干货视频不反复空烧）；refused/degraded 不写缓存（值得重试）。
+    quote 编造在 repo.add_points 落库前由 verify_quote 拦截，此处不重复校验。
+    """
+    from dva.models import PointDraft
+    from dva.nlp.prompts import (
+        POINTS_SCHEMA,
+        SYS_POINTS,
+        USER_POINTS,
+        clip_transcript,
+        ocr_residual,
+    )
+
+    aid = str(row.get("aweme_id") or "")
+    key = _fingerprint({
+        "schema": _POINTS_SCHEMA_VERSION,
+        "aid": aid,
+        "transcript": full_text,
+        "ocrs": [f"{o.t:.2f}|{o.text}" for o in ocrs],
+        "model": model_identity,
+        "system": SYS_POINTS,
+        "prompt": USER_POINTS,
+    })[:20]
+    cf = cache / f"points_{sec_uid[:24]}_{aid[:12]}_{key}.json"
+    if cf.exists():
+        try:
+            saved = json.loads(cf.read_text(encoding="utf-8"))
+            if saved.get("status") in ("structured", "empty"):
+                pts = [PointDraft.model_validate(d) for d in saved.get("points") or []]
+                return saved["status"], pts, True
+            log.warning("points 缓存状态异常，重建（%s）", cf.name)
+        except (json.JSONDecodeError, OSError, ValueError) as exc:
+            log.warning("points 缓存损坏，重建（%s）：%s", cf.name, exc)
+        cf.unlink(missing_ok=True)
+
+    try:
+        hashtags = " ".join(f"#{h}" for h in json.loads(row.get("hashtags") or "[]"))
+    except (json.JSONDecodeError, TypeError):
+        hashtags = ""
+    user = USER_POINTS.format(
+        desc=str(row.get("desc") or ""),
+        hashtags=hashtags,
+        transcript=clip_transcript(full_text),
+        ocr_residual=ocr_residual(ocrs),
+    )
+    msgs = [{"role": "system", "content": SYS_POINTS},
+            {"role": "user", "content": user}]
+    data, mode = client.chat_structured(msgs, POINTS_SCHEMA, purpose="points")
+    if mode == "refused":
+        return "refused", [], False
+    raw = data.get("points") if isinstance(data, dict) else None
+    if not isinstance(raw, list):
+        log.warning("points 字段缺失/非数组（aweme=%s）→ degraded", aid)
+        return "degraded", [], False
+    pts: list = []
+    for d in raw:
+        try:
+            pts.append(PointDraft.model_validate(d))
+        except Exception:  # noqa: BLE001 —— 单条非法丢弃不影响其余（B.10 容错约定）
+            log.warning("丢弃非法条目（aweme=%s）：%s", aid, str(d)[:80])
+    status = "structured" if pts else "empty"
+    _atomic_write(cf, json.dumps(
+        {"status": status, "points": [p.model_dump() for p in pts]},
+        ensure_ascii=False))
+    return status, pts, False
+
+
+def run_points(cfg, sec_uid: str, limit: int = 0, console=None) -> dict:
+    """逐条提取知识条目（T-K1.2）：增量幂等（has_points 查库判定）+ per-video 缓存。
+
+    structured/empty 落 knowledge_points（empty 无行，靠缓存免空烧）；
+    degraded（LLM 异常/解析重试耗尽）不缓存，重跑自动续传；连续 _POINTS_BREAKER
+    条 degraded 熔断中止。返回五态计数 structured/empty/refused/degraded/skipped。
+    """
+    from dataclasses import replace
+
+    from dva.config import require_llm_key
+    from dva.nlp.client import LLMSDKFailed, LLMClient
+
+    console = console or _quiet()
+    _conn, repo = _open_repo(cfg.paths.db)
+    rows = _load_rows(repo, sec_uid)
+    if limit > 0:
+        rows = rows[:limit]
+    stats = {"structured": 0, "empty": 0, "refused": 0, "degraded": 0, "skipped": 0}
+    if not rows:
+        console.print("[yellow]无可用转写——先跑 dva extract + summarize[/yellow]")
+        return stats
+
+    lcfg = replace(cfg, llm_model=cfg.llm_model_learn or cfg.llm_model,
+                   llm_base_url=cfg.llm_base_url_learn or cfg.llm_base_url)
+    lkey = require_llm_key("DVA_LLM_KEY_LEARN")
+    client = LLMClient(lcfg, mode="json_object", api_key=lkey)
+    model_identity = {"model": lcfg.llm_model, "base_url": lcfg.llm_base_url,
+                      "mode": client.mode}
+    cache = cfg.paths.cache / "learn"
+    cache.mkdir(parents=True, exist_ok=True)
+
+    total = len(rows)
+    consec = 0
+    for i, r in enumerate(rows, 1):
+        aid = str(r.get("aweme_id") or "")
+        if repo.has_points(aid):
+            stats["skipped"] += 1
+            continue
+        t = repo.get_transcript(aid) or {}
+        full = str(t.get("full_text") or "")
+        ocrs = repo.get_ocr(aid)
+        from_cache = False
+        try:
+            status, pts, from_cache = extract_points_cached(
+                client, r, full, ocrs, cache, model_identity, sec_uid)
+        except LLMSDKFailed as exc:
+            consec += 1
+            log.warning("points %s 提取失败（连续 %d）：%s", aid, consec, str(exc)[:120])
+            from_cache = False
+            if consec >= _POINTS_BREAKER:
+                stats["degraded"] += 1
+                console.print(f"[red]连续 {consec} 条提取失败——疑似 LLM 不可用，"
+                              "本轮中止（重跑续传）[/red]")
+                break
+            status, pts = "degraded", []
+        else:
+            consec = 0
+        if status == "structured" and pts:
+            repo.add_points(sec_uid, aid, f"V{i}", pts, full,
+                            t.get("segments") or [], lcfg.llm_model)
+        stats[status] = stats.get(status, 0) + 1
+        console.print(f"  [{i}/{total}] {aid[:12]}… → {status}"
+                      f"{'（缓存）' if from_cache else ''}（{len(pts)} 条）")
+        _sleep(0.3)
+    return stats
+
+
 def build_manual(cfg, sec_uid: str, console=None) -> Path:
     """全量合成：map（缓存）→ 两级 reduce（终稿纯文本+续写）→ 落盘落库。
 
@@ -316,7 +460,7 @@ def _load_rows(repo, sec_uid: str) -> list[dict]:
     """有转写且有摘要的视频，按赞排序（赞高≈信息密度高的排在批次前面）。"""
     rows = repo.conn.execute(
         """
-        SELECT v.aweme_id, v.desc, v.digg_count, s.theme, t.full_text
+        SELECT v.aweme_id, v.desc, v.hashtags, v.digg_count, s.theme, t.full_text
         FROM videos v
         JOIN summaries s ON s.aweme_id = v.aweme_id
         JOIN transcripts t ON t.aweme_id = v.aweme_id

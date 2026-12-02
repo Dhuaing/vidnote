@@ -434,6 +434,24 @@ def eval_cmd(size: int = typer.Option(15, help="金标准集规模")) -> None:
         raise typer.Exit(1)
 
 
+@app.command()
+def points(
+    target: str,
+    limit: int = typer.Option(0, "--limit", help="只提取前 N 条（0=全部有转写的）"),
+) -> None:
+    """逐条提取知识条目到 knowledge_points（实现文档 K.2）：增量幂等，缓存免重烧。需要 DVA_LLM_KEY。"""
+    from dva.browser.profile import resolve_target
+    from dva.config import load_config
+    from dva.nlp.learn import run_points
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+    stats = run_points(cfg, sec_uid, limit=limit, console=console)
+    console.print(
+        f"[bold]points 完成[/bold] structured={stats['structured']} empty={stats['empty']} "
+        f"refused={stats['refused']} degraded={stats['degraded']} skipped={stats['skipped']}")
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")
