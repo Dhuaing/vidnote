@@ -7,6 +7,7 @@
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎬</text></svg>">
 <script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.prod.js"></script>
 <style>
   /* ---- 设计令牌：间距 4px 阶 / 半径两档 / 语义色 ---- */
   :root {
@@ -113,6 +114,25 @@
   }
   .toast.err { background: var(--err); }
   .toast.show { display: block; }
+  /* ---- 知识库视图（Vue，T-K3.2）---- */
+  .kb-grid { display: grid; grid-template-columns: 250px 1fr; gap: 1rem; }
+  .kb-side { border-right: 1px solid var(--border); padding-right: .75rem; }
+  .kb-side .ch-item { padding: .4rem .5rem; border-radius: var(--r-ctl); cursor: pointer;
+    font-size: .8125rem; display: flex; justify-content: space-between; gap: .5rem; }
+  .kb-side .ch-item:hover { background: var(--bg); }
+  .kb-side .ch-item.active { background: var(--ok-bg); color: var(--ok); font-weight: 600; }
+  .kb-side .ch-weight { color: var(--text-3); font-size: .75rem; white-space: nowrap; }
+  .kb-entry { border: 1px solid var(--border); border-radius: var(--r-ctl);
+    padding: .625rem .75rem; margin-bottom: .5rem; }
+  .kb-entry .src { color: var(--text-3); font-size: .75rem; margin-top: .3rem;
+    display: flex; gap: .6rem; flex-wrap: wrap; align-items: center; }
+  .kb-entry .src a { color: var(--accent); text-decoration: none; }
+  .kb-entry .src a:hover { text-decoration: underline; }
+  .kb-search { display: flex; gap: .5rem; margin-bottom: .75rem; }
+  .kb-search input { flex: 1; padding: .4rem .6rem; font: inherit;
+    border: 1px solid var(--border); border-radius: var(--r-ctl); background: var(--bg); }
+  @media (max-width: 720px) { .kb-grid { grid-template-columns: 1fr; }
+    .kb-side { border-right: none; padding-right: 0; } }
   footer { text-align: center; color: var(--text-3); font-size: .75rem; padding: 1rem; }
 </style>
 </head>
@@ -138,6 +158,7 @@
       <button id="btn-extract" disabled>② 提取内容</button>
       <button id="btn-summarize" disabled>③ 摘要</button>
       <button id="btn-learn" disabled>④ 手册</button>
+      <button id="btn-kb" disabled>⑤ 知识库</button>
       <label><input type="checkbox" id="parallel"> 并行流水线</label>
     </div>
   </section>
@@ -158,6 +179,7 @@
     <div class="tabs" role="tablist" aria-label="数据视图">
       <button role="tab" aria-selected="true" data-panel="p-videos" id="tab-videos">视频列表</button>
       <button role="tab" aria-selected="false" data-panel="p-learn" id="tab-learn">实战手册</button>
+      <button role="tab" aria-selected="false" data-panel="p-kb" id="tab-kb">知识库</button>
       <button role="tab" aria-selected="false" data-panel="p-usage" id="tab-usage">用量</button>
       <button role="tab" aria-selected="false" data-panel="p-log" id="tab-log">任务日志</button>
     </div>
@@ -168,6 +190,10 @@
 
     <div class="panel" id="p-learn" role="tabpanel" aria-labelledby="tab-learn">
       <div id="learn-body" class="empty">尚未合成手册——点「⑤ 手册」从转写中提取实战经验</div>
+    </div>
+
+    <div class="panel" id="p-kb" role="tabpanel" aria-labelledby="tab-kb">
+      <div id="kb-root"><div class="empty">粘贴博主链接并跑完管线后，这里呈现知识库</div></div>
     </div>
 
     <div class="panel" id="p-usage" role="tabpanel" aria-labelledby="tab-usage">
@@ -219,6 +245,7 @@ function selectTab(tab) {
     t.setAttribute("aria-selected", t === tab ? "true" : "false"));
   document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === tab.dataset.panel));
   if (tab.dataset.panel === "p-learn") loadLearn();
+  if (tab.dataset.panel === "p-kb") kbLoad();
   if (tab.dataset.panel === "p-usage") loadUsage();
 }
 
@@ -243,6 +270,7 @@ $("btn-extract").addEventListener("click", () => runJob("/api/extract", {
   target: state.secUid, steps: "captions,asr,ocr", parallel: $("parallel").checked }));
 $("btn-summarize").addEventListener("click", () => runJob("/api/summarize", { target: state.secUid }));
 $("btn-learn").addEventListener("click", () => runJob("/api/learn", { target: state.secUid }));
+$("btn-kb").addEventListener("click", () => runJob("/api/kb", { target: state.secUid }));
 
 async function runJob(url, body) {
   if (!body.target) return toast("先粘贴博主链接", true);
@@ -259,7 +287,7 @@ async function runJob(url, body) {
 }
 
 function setBusy(busy) {
-  ["btn-analyze", "btn-discover", "btn-extract", "btn-summarize", "btn-learn"]
+  ["btn-analyze", "btn-discover", "btn-extract", "btn-summarize", "btn-learn", "btn-kb"]
     .forEach(id => $(id).disabled = busy);
 }
 
@@ -367,10 +395,124 @@ async function loadUsage() {
 function applyBlogger(secUid, nickname) {
   state.secUid = secUid;
   $("btn-discover").disabled = false;
-  ["btn-extract", "btn-summarize", "btn-learn"].forEach(id => $(id).disabled = false);
+  ["btn-extract", "btn-summarize", "btn-learn", "btn-kb"].forEach(id => $(id).disabled = false);
   $("who").style.display = "block";
   $("who").innerHTML = `当前：<b class="name">${esc(nickname) || secUid.slice(0, 18) + "…"}</b> · <span style="color:var(--text-3)">${esc(secUid)}</span>`;
 }
+
+/* ---- 知识库视图（Vue 3，T-K3.2；只读 v1——下架按钮 v2，边界审核 B1） ---- */
+function kbLoad() { if (window.kbApp) kbApp.load(); }
+
+const kbApp = Vue.createApp({
+  data() {
+    return { ready: false, error: "", title: "", planFound: false,
+             chapters: [], unclassified: [], active: "", kw: "",
+             searching: false, results: null };
+  },
+  computed: {
+    total() {
+      return this.chapters.reduce((a, c) => a + c.points.length, 0)
+        + this.unclassified.length;
+    },
+    visible() {
+      if (this.active === "未归类")
+        return [{ title: "未归类", weight: "", points: this.unclassified }];
+      if (this.active) {
+        const ch = this.chapters.find(c => c.title === this.active);
+        return ch ? [ch] : [];
+      }
+      return this.chapters.filter(c => c.points.length)
+        .concat(this.unclassified.length
+          ? [{ title: "未归类", weight: "", points: this.unclassified }] : []);
+    }
+  },
+  methods: {
+    fmtT(t) {
+      if (t == null) return "";
+      const m = Math.floor(t / 60), s = Math.round(t % 60);
+      return "约 " + String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0") + " 处";
+    },
+    catName(c) { return c === "A" ? "设计经验" : c === "B" ? "问题解法" : "个人判断"; },
+    catCls(c) { return c === "A" ? "ok" : c === "B" ? "warn" : "plain"; },
+    videoUrl(aid) { return "https://www.douyin.com/video/" + aid; },
+    async load() {
+      if (!state.secUid) { this.error = "先在「博主」页选择一位博主"; this.ready = true; return; }
+      this.error = ""; this.ready = false; this.results = null; this.active = ""; this.kw = "";
+      try {
+        const d = await api(`/api/bloggers/${state.secUid}/kb`);
+        this.title = d.title; this.chapters = d.chapters;
+        this.unclassified = d.unclassified; this.planFound = d.plan_found;
+        this.ready = true;
+      } catch (e) { this.error = e.message; this.ready = true; }
+    },
+    pick(t) { this.active = t; this.results = null; },
+    showAll() { this.active = ""; this.results = null; },
+    async search() {
+      const kw = this.kw.trim();
+      if (!state.secUid || !kw) { this.results = null; return; }
+      this.searching = true;
+      try {
+        this.results = await api(`/api/bloggers/${state.secUid}/points/search?kw=${encodeURIComponent(kw)}`);
+      } catch (e) { toast(e.message, true); }
+      this.searching = false;
+    }
+  },
+  template: `
+  <div>
+    <div class="kb-search">
+      <input v-model="kw" placeholder="搜索条目关键词…" @keyup.enter="search">
+      <button @click="search" :disabled="searching || !kw.trim()">搜索</button>
+      <button v-if="results !== null || active" @click="showAll">显示全部</button>
+    </div>
+    <div v-if="error" class="empty">{{ error }}</div>
+    <div v-else-if="!ready" class="empty">加载中…</div>
+    <div v-else-if="results !== null">
+      <p class="who" style="display:block">搜索「{{ kw }}」：{{ results.length }} 条</p>
+      <div class="kb-entry" v-for="p in results" :key="p.id">
+        <span class="badge" :class="catCls(p.category)">{{ catName(p.category) }}</span>
+        <span style="margin-left:.4rem">{{ p.content }}</span>
+        <div class="src">
+          <span>{{ p.source_label }}</span>
+          <span v-if="p.source_t != null">{{ fmtT(p.source_t) }}</span>
+          <a :href="videoUrl(p.aweme_id)" target="_blank" rel="noopener">查看原视频 ↗</a>
+        </div>
+      </div>
+      <div v-if="!results.length" class="empty">无匹配条目</div>
+    </div>
+    <div v-else class="kb-grid">
+      <div class="kb-side">
+        <div class="ch-item" :class="{active: active===''}" @click="showAll">
+          <span>全部</span><span class="ch-weight">{{ total }} 条</span></div>
+        <div class="ch-item" v-for="c in chapters" :key="c.title"
+             :class="{active: active===c.title}" @click="pick(c.title)">
+          <span>{{ c.title }}</span>
+          <span class="ch-weight">{{ c.weight }} · {{ c.count }}</span></div>
+        <div class="ch-item" v-if="unclassified.length"
+             :class="{active: active==='未归类'}" @click="pick('未归类')">
+          <span>未归类</span><span class="ch-weight">{{ unclassified.length }}</span></div>
+        <div v-if="!planFound" style="font-size:.75rem;color:var(--text-3);margin-top:.5rem">
+          目录未生成——先点「⑤ 知识库」跑全流程</div>
+      </div>
+      <div>
+        <template v-for="sec in visible" :key="sec.title">
+          <h2 style="font-size:.9375rem;margin:.25rem 0 .5rem">
+            {{ sec.title }} <span v-if="sec.weight" style="color:var(--text-3);font-size:.75rem">【{{ sec.weight }}】</span>
+          </h2>
+          <div class="kb-entry" v-for="p in sec.points" :key="p.id">
+            <span class="badge" :class="catCls(p.category)">{{ catName(p.category) }}</span>
+            <span style="margin-left:.4rem">{{ p.content }}</span>
+            <div class="src">
+              <span>{{ p.source_label }}</span>
+              <span v-if="p.source_t != null">{{ fmtT(p.source_t) }}</span>
+              <a :href="videoUrl(p.aweme_id)" target="_blank" rel="noopener">查看原视频 ↗</a>
+            </div>
+          </div>
+        </template>
+        <div v-if="!visible.length" class="empty">知识库为空——先点「⑤ 知识库」跑全流程</div>
+      </div>
+    </div>
+  </div>`
+}).mount("#kb-root");
 
 /* ---- 启动：轮询节奏 ---- */
 setInterval(refresh, 2500);

@@ -592,6 +592,27 @@ def build_kb_manual(cfg, sec_uid: str, console=None) -> Path:
     return path
 
 
+def load_toc_plan(cfg, sec_uid: str) -> dict | None:
+    """API 侧读取最近的目录规划缓存（kb_toc_{sec[:24]}_*.json 取 mtime 最新）。
+
+    无缓存/损坏/结构无效 → None（端点返回无目录形态，前端按未归类呈现）。
+    """
+    cache = cfg.paths.cache / "learn"
+    if not cache.exists():
+        return None
+    candidates = sorted(cache.glob(f"kb_toc_{sec_uid[:24]}_*.json"),
+                        key=lambda p: p.stat().st_mtime, reverse=True)
+    for cf in candidates[:1]:
+        try:
+            plan = json.loads(cf.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError):
+            return None
+        if plan.get("title") and isinstance(plan.get("chapters"), list) \
+                and plan["chapters"]:
+            return plan
+    return None
+
+
 def build_manual(cfg, sec_uid: str, console=None) -> Path:
     """全量合成：map（缓存）→ 两级 reduce（终稿纯文本+续写）→ 落盘落库。
 

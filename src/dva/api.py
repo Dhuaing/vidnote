@@ -122,6 +122,10 @@ class SummarizeReq(BaseModel):
     video_limit: int = 0
 
 
+class PointStatusReq(BaseModel):
+    status: str                       # 白名单：active / dropped（见端点内校验）
+
+
 def create_app(cfg=None) -> FastAPI:
     """工厂：测试注入 tmp cfg；生产 cfg=None → load_config()。"""
     app = FastAPI(title="dva", version="0.1.0")
@@ -259,6 +263,20 @@ def create_app(cfg=None) -> FastAPI:
         _spawn(job, build_manual, cfg, sec_uid, job.console())
         return {"job_id": job.id, "sec_uid": sec_uid}
 
+    @app.post("/api/kb")
+    def kb(req: TargetReq):
+        import os
+
+        if not os.environ.get("DVA_LLM_KEY"):
+            raise HTTPException(400, "DVA_LLM_KEY 未设置")
+        from dva.nlp.learn import build_kb_manual
+
+        cfg = _cfg()
+        sec_uid = _resolve(req.target)
+        job = Job("kb")
+        _spawn(job, build_kb_manual, cfg, sec_uid, job.console())
+        return {"job_id": job.id, "sec_uid": sec_uid}
+
     # ---- 查询型端点 --------------------------------------------------------
 
     @app.get("/api/jobs/{job_id}")
@@ -320,6 +338,68 @@ def create_app(cfg=None) -> FastAPI:
         from dva.nlp.client import usage_summary
 
         return usage_summary(_cfg())
+
+    # ---- 知识库端点（实现文档 K.5，T-K3.1）---------------------------------
+
+    def _point_view(p: dict) -> dict:
+        """条目 → API 视图（UI 卡片所需最小字段集）。"""
+        return {"id": p["id"], "category": p["category"], "content": p["content"],
+                "quote": p.get("quote") or "", "source_t": p.get("source_t"),
+                "source_label": p.get("source_label") or "",
+                "aweme_id": p.get("aweme_id") or "",
+                "status": p["status"], "chapter": p.get("chapter")}
+
+    @app.get("/api/bloggers/{sec_uid}/kb")
+    def blogger_kb(sec_uid: str):
+        from dva.db.repo import open_repo
+        from dva.nlp.learn import FALLBACK_TITLE, load_toc_plan
+
+        cfg = _cfg()
+        conn, repo = open_repo(cfg.paths.db)
+        try:
+            points = repo.points_for(sec_uid)          # 仅 active（K.1 渲染约定）
+            plan = load_toc_plan(cfg, sec_uid)
+            chapters, used = [], set()
+            for ch in (plan or {}).get("chapters", []):
+                entries = [p for p in points if p.get("chapter") == ch["title"]]
+                used |= {p["id"] for p in entries}
+                chapters.append({"title": ch["title"],
+                                 "weight": ch.get("weight") or "中",
+                                 "count": len(entries),
+                                 "points": [_point_view(p) for p in entries]})
+            unclassified = [_point_view(p) for p in points if p["id"] not in used]
+            return {"title": (plan or {}).get("title") or FALLBACK_TITLE,
+                    "chapters": chapters, "unclassified": unclassified,
+                    "plan_found": plan is not None}
+        finally:
+            conn.close()
+
+    @app.get("/api/bloggers/{sec_uid}/points/search")
+    def kb_points_search(sec_uid: str, kw: str = "", limit: int = 50):
+        from dva.db.repo import open_repo
+
+        if not (kw or "").strip():
+            raise HTTPException(422, "kw 不能为空")
+        conn, repo = open_repo(_cfg().paths.db)
+        try:
+            return repo.search_points(sec_uid, kw, limit=limit)
+        finally:
+            conn.close()
+
+    @app.post("/api/points/{point_id}/status")
+    def kb_point_status(point_id: int, req: PointStatusReq):
+        from dva.db.repo import open_repo
+
+        if req.status not in ("active", "dropped"):
+            raise HTTPException(422, "status 仅允许 active/dropped")
+        conn, repo = open_repo(_cfg().paths.db)
+        try:
+            repo.set_point_status(point_id, req.status)
+            return {"id": point_id, "status": req.status}
+        except ValueError as exc:
+            raise HTTPException(404, str(exc))
+        finally:
+            conn.close()
 
     from fastapi.staticfiles import StaticFiles
 
