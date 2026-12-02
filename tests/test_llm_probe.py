@@ -210,10 +210,16 @@ def test_summarize_video_refused(cfg):
     assert status == "refused" and isinstance(obj, SummaryDegraded)
 
 
-def test_summarize_video_degraded_on_garbage(cfg):
-    c = _client_with([FakeResp("模型说了一堆但没给 JSON")])
-    status, obj = summarize_video(c, _meta(), _transcript(), [], cfg)
-    assert status == "degraded" and isinstance(obj, SummaryDegraded)
+def test_summarize_video_garbage_raises_after_retries(cfg, monkeypatch):
+    """JSON 解析失败 → chat_structured 重试 3 次后抛 LLMSDKFailed
+    （WIP 新语义；run_summarize 层捕获后转 degraded + 熔断计数，见
+    test_run_summarize_degraded_save_no_nameerror）。"""
+    from dva.nlp.client import LLMSDKFailed
+
+    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
+    c = _client_with([FakeResp("模型说了一堆但没给 JSON")] * 3)
+    with pytest.raises(LLMSDKFailed):
+        summarize_video(c, _meta(), _transcript(), [], cfg)
 
 
 def test_run_summarize_degraded_save_no_nameerror(cfg, monkeypatch, tmp_path):
