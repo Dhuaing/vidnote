@@ -1,0 +1,246 @@
+"""tests/test_kb_manual.py —— T-K2.1/T-K2.2：归并/目录回填/纯函数渲染/条目库手册全链路（mock LLM）。"""
+
+import json
+
+import pytest
+
+from dva.config import load_config
+from dva.db.repo import Repo
+from dva.db.schema import connect
+from dva.models import PointDraft, Segment, Transcript, VideoMeta, VideoSummary
+
+PLAN = {"title": "装修避坑实战手册", "chapters": [
+    {"title": "开工前怎么定方案", "weight": "最重", "points": ["方案"], "videos": "V1~V1"},
+    {"title": "水电与隐蔽工程", "weight": "重", "points": ["验收"], "videos": "V2~V3"},
+]}
+
+MERGE_GROUPS = {"groups": [
+    {"content": "墙面开裂：腻子未干透即刷漆 → 每遍干透24h → 无裂",
+     "category": "B", "quote": "腻子没干透你就刷漆", "ids": [1, 2]},
+    {"content": "打压验收 0.8MPa 保 30min", "category": "A", "quote": "",
+     "ids": [3, 999]},   # 999 越界 → 整组丢弃
+]}
+
+
+class FakeMsg:
+    def __init__(self, content):
+        self.content = content
+        self.refusal = None
+
+
+class FakeChoice:
+    def __init__(self, content, finish="stop"):
+        self.message = FakeMsg(content)
+        self.finish_reason = finish
+
+
+class FakeResp:
+    def __init__(self, content, finish="stop"):
+        self.choices = [FakeChoice(content, finish)]
+
+
+class FakeCompletions:
+    """按末条 user 内容路由：目录规划(规划一本) → 提取(标题文案) → 归并(实质相同)。"""
+
+    def __init__(self):
+        self.calls = []
+        self._extract_n = 0
+
+    def create(self, **kwargs):
+        self.calls.append(kwargs)
+        text = kwargs["messages"][-1]["content"]
+        if "规划一本" in text:
+            return FakeResp(json.dumps(PLAN))
+        if "标题文案" in text:      # USER_POINTS 的提取请求
+            self._extract_n += 1
+            pts = [{"category": "B", "content": f"开裂问题（视频{self._extract_n}）",
+                    "quote": "腻子没干透你就刷漆"}]
+            return FakeResp(json.dumps({"points": pts}))
+        if "实质相同" in text:
+            return FakeResp(json.dumps(MERGE_GROUPS))
+        return FakeResp('{"ok": true}')
+
+
+class FakeOpenAI:
+    def __init__(self, completions):
+        self.chat = type("C", (), {})()
+        self.chat.completions = completions
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    return load_config(root=tmp_path)
+
+
+@pytest.fixture
+def repo(tmp_path):
+    return Repo(connect(tmp_path / "t.db"))
+
+
+def _seed(repo, n, with_segments=True):
+    repo.upsert_videos([
+        VideoMeta.from_raw({"aweme_id": f"a{i}", "desc": f"视频{i}", "duration": 60},
+                           sec_uid="sec-test")
+        for i in range(n)])
+    for i in range(n):
+        segs = [Segment(**s) for s in [
+            {"start": 3.0, "end": 6.0, "text": "腻子没干透你就刷漆，后期必裂。"}]] \
+            if with_segments else []
+        repo.set_transcript(Transcript(
+            aweme_id=f"a{i}", source="asr",
+            full_text="口播：腻子没干透你就刷漆，后期必裂。", segments=segs))
+        repo.set_summary(f"a{i}", VideoSummary(
+            theme="装修", content_type="教程", one_liner="避坑"), "m",
+            status="structured")
+
+
+def _patch(monkeypatch, repo):
+    import dva.nlp.learn as ln
+
+    fake = FakeCompletions()
+    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setattr("openai.OpenAI", lambda **kw: FakeOpenAI(fake))
+    monkeypatch.setattr(ln, "_sleep", lambda s: None)
+    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
+    monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
+    return fake
+
+
+def _silent():
+    return type("C", (), {"print": lambda self, *a, **k: None})()
+
+
+# ---- 纯函数 ---------------------------------------------------------------
+
+def test_parse_vrange_variants():
+    from dva.nlp.learn import _parse_vrange
+
+    label = {"V1": "a", "V2": "b", "V3": "c", "V5": "e"}
+    assert _parse_vrange("V1~V3", label) == ["a", "b", "c"]
+    assert _parse_vrange("V5", label) == ["e"]
+    assert _parse_vrange("V1,V3", label) == ["a", "c"]
+    assert _parse_vrange("V4~V9", label) == ["e"]          # 越界部分自动截断到已知
+    assert _parse_vrange("", label) == []
+
+
+def test_render_manual_grouping_and_fallback(repo):
+    from dva.nlp.learn import render_manual
+
+    pts = [
+        {"id": 1, "chapter": "水电与隐蔽工程", "category": "B",
+         "content": "开裂条目", "source_label": "V3"},
+        {"id": 2, "chapter": "水电与隐蔽工程", "category": "A",
+         "content": "打压条目", "source_label": "V2"},
+        {"id": 3, "chapter": None, "category": "C",
+         "content": "没归类的条目", "source_label": "V1"},
+    ]
+    md = render_manual(pts, PLAN, title=PLAN["title"])
+    assert "# 《装修避坑实战手册》" in md
+    assert "## 第二章 水电与隐蔽工程【重】" in md
+    assert md.index("打压条目") < md.index("开裂条目")       # 章内 A→B
+    assert "## 未归类" in md and "没归类的条目" in md
+
+    # plan=None → category 三节兜底
+    md2 = render_manual(pts, None)
+    assert "## 方法与设计经验" in md2 and "## 问题与解法" in md2
+
+
+# ---- 归并 -----------------------------------------------------------------
+
+def test_merge_points_merges_and_guards(repo):
+    from dva.nlp.learn import merge_points
+
+    _seed(repo, 2)
+    repo.add_points("sec-test", "a0", "V1", [
+        PointDraft(category="B", content="开裂：腻子未干就刷漆", quote="腻子没干透你就刷漆"),
+        PointDraft(category="B", content="开裂：没干透刷漆必裂", quote="腻子没干透你就刷漆"),
+    ], "腻子没干透你就刷漆", [], "m")
+    repo.add_points("sec-test", "a1", "V2", [
+        PointDraft(category="A", content="打压验收 0.8MPa", quote=""),
+    ], "", [], "m")
+    cfg = load_config(root=pathlib_tmp())
+
+    class FakeCfgClient:
+        cfg = type("C", (), {"llm_model": "m", "llm_base_url": "u",
+                             "mode": "json_object"})()
+        mode = "json_object"
+
+        def chat_structured(self, msgs, schema, **kw):
+            return MERGE_GROUPS, "json_object"
+
+    fake = FakeCfgClient()
+    stats = merge_points(fake, repo, "sec-test", cfg, console=_silent())
+
+    assert stats["new"] == 1 and stats["merged"] == 2
+    active = repo.points_for("sec-test")
+    merged_rows = [r for r in repo.points_for("sec-test", status=None)
+                   if r["status"] == "merged"]
+    assert len(merged_rows) == 2                              # 组员标 merged 不删
+    assert len(active) == 2                                   # 合并条目 + 未合并的 A
+    new = next(r for r in active if r["source_label"] == "V1,V1")
+    assert new["category"] == "B" and new["chapter"] is None
+    assert new["aweme_id"] == "a0"                            # 锚定第一来源
+
+    # 越界组（id 999）被整组丢弃 → A 条目仍 active
+    assert any(r["content"] == "打压验收 0.8MPa" for r in active)
+
+
+def test_merge_points_cache_hit_no_recall(repo):
+    from dva.nlp.learn import merge_points
+
+    _seed(repo, 2)
+    repo.add_points("sec-test", "a0", "V1", [
+        PointDraft(category="B", content="开裂A", quote="腻子没干透你就刷漆"),
+        PointDraft(category="B", content="开裂B", quote="腻子没干透你就刷漆"),
+    ], "腻子没干透你就刷漆", [], "m")
+    cfg = load_config(root=pathlib_tmp())
+
+    calls = {"n": 0}
+
+    class FakeCfgClient:
+        cfg = type("C", (), {"llm_model": "m", "llm_base_url": "u",
+                             "mode": "json_object"})()
+        mode = "json_object"
+
+        def chat_structured(self, msgs, schema, **kw):
+            calls["n"] += 1
+            return MERGE_GROUPS, "json_object"
+
+    merge_points(FakeCfgClient(), repo, "sec-test", cfg, console=_silent())
+    n_after_first = calls["n"]
+    stats = merge_points(FakeCfgClient(), repo, "sec-test", cfg, console=_silent())
+    assert calls["n"] == n_after_first                        # 缓存命中，0 新调用
+    assert stats["merged"] == 0 and len(repo.points_for("sec-test")) == 1
+
+
+def pathlib_tmp():
+    import tempfile
+
+    from pathlib import Path
+
+    return Path(tempfile.mkdtemp())
+
+
+# ---- 条目库手册全链路 ------------------------------------------------------
+
+def test_build_kb_manual_end_to_end(cfg, repo, monkeypatch):
+    """提取→目录→回填→归并→渲染：落盘 + save_learn + 目录/未归类结构正确。"""
+    import dva.nlp.learn as ln
+
+    _seed(repo, 3)
+    fake = _patch(monkeypatch, repo)
+
+    path = ln.build_kb_manual(cfg, "sec-test", console=_silent())
+
+    assert path.exists() and path.name == "装修避坑实战手册.md"
+    md = path.read_text("utf-8")
+    assert "# 《装修避坑实战手册》" in md
+    assert "## 第一章 开工前怎么定方案【最重】" in md
+    row = repo.conn.execute(
+        "SELECT manual_md, video_total FROM learn_manuals").fetchone()
+    assert row["video_total"] == 3 and "避坑实战手册" in row["manual_md"]
+
+    # 全量重跑：提取 0 新调用（has_points 跳过），目录/归并走缓存 → 仅 0 次 LLM
+    n_before = len(fake.calls)
+    ln.build_kb_manual(cfg, "sec-test", console=_silent())
+    assert len(fake.calls) == n_before                        # 全链路增量幂等

@@ -452,6 +452,18 @@ def points(
         f"refused={stats['refused']} degraded={stats['degraded']} skipped={stats['skipped']}")
 
 
+@app.command()
+def kb(target: str) -> None:
+    """条目库版手册（T-K2.2）：增量提取→动态目录→章节回填→归并→纯函数渲染。需要 DVA_LLM_KEY。"""
+    from dva.browser.profile import resolve_target
+    from dva.config import load_config
+    from dva.nlp.learn import build_kb_manual
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+    build_kb_manual(cfg, sec_uid, console=console)
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")

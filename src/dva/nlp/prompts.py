@@ -82,6 +82,77 @@ POINTS_SCHEMA = {
     "additionalProperties": False,
 }
 
+SYS_TOC = "你是 JSON 输出引擎：严格输出完整 JSON 对象，禁止空字符串、占位符或省略。"
+
+TOC_PLAN = """你是知识体系架构师。下面是一位行业创作者 {total} 条视频的清单（编号 V1~V{total}，按点赞排序）。
+这些视频各自独立分享干货，观众看完无法形成系统性认知。请规划一本面向学习者的实战手册目录：
+1. 通读主题分布，归纳 4~6 章（每章可含 3~6 条小节要点），章序体现「基础→进阶」的学习路径
+2. 每章标注权重（最重/重/中/轻）与覆盖的视频编号范围（如 V1~V30；范围可交叠，但合起来覆盖 V1~V{total}）
+3. 给手册起名：准确体现该创作者的行业领域与「实战手册」性质，不要出现「抖音/视频/博主」字样
+4. 只依据清单归纳，禁止编造清单里没有的主题
+
+视频清单（编号 主题：一句话摘要｜标题）：
+{videos}
+
+输出 JSON {{"title": "书名", "chapters": [{{"title": "章名", "weight": "最重|重|中|轻", "points": ["要点"], "videos": "V1~V30"}}]}}"""
+
+TOC_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string"},
+        "chapters": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "weight": {"type": "string"},
+                    "points": {"type": "array", "items": {"type": "string"}},
+                    "videos": {"type": "string"},
+                },
+                "required": ["title", "weight"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["title", "chapters"],
+    "additionalProperties": False,
+}
+
+MERGE_POINTS = """你是知识条目编辑。下面是同一章节下的知识条目列表（每条带 id/category/来源/正文/引句）。
+找出**实质相同**的条目做合并：同一方法/同一问题被多条视频讲过才合并；
+合并后 content 保留全部具体步骤、数字、工具名和适用条件，来源编号写全（如 V3,V44）。
+不实质相同的条目不要强合。输出 JSON {{"groups": [{{"content": "合并后正文(≤200字)",
+"category": "A|B|C", "quote": "组内任一条的原引句", "ids": [12, 31]}}]}}；
+ids 是被合并的**全部**原条目 id（≥2 个）；无需合并的条目不要出现在 groups 里。
+
+条目列表：
+{entries}
+
+输出 JSON。"""
+
+MERGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "groups": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string"},
+                    "category": {"type": "string"},
+                    "quote": {"type": "string"},
+                    "ids": {"type": "array", "items": {"type": "integer"}},
+                },
+                "required": ["content", "category", "ids"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["groups"],
+    "additionalProperties": False,
+}
+
 
 def clip_transcript(text: str, limit: int = _TRANSCRIPT_MAX) -> str:
     """>limit → 前 60% + 后 40%，省略处显式标记（B.14）。"""

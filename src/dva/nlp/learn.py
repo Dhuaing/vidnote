@@ -277,6 +277,321 @@ def run_points(cfg, sec_uid: str, limit: int = 0, console=None) -> dict:
     return stats
 
 
+# ---- 条目库版手册（实现文档 K.3/K.4，T-K2.1/T-K2.2）------------------------
+
+FALLBACK_TITLE = "创作者经验学习手册"   # 目录规划失败时的兜底书名
+
+GENERIC_TOC = """全书结构（按此权重组织）：
+  第一章 基础认知与全景【中】：领域全景 / 核心概念 / 常见误区
+  第二章 核心方法与流程【最重】：可直接照做的具体方法 / 完整步骤 / 工具用法
+  第三章 问题→解法手册【重】：每条格式「症状 → 原因 → 具体解法 → 验证」，按主题分组
+  第四章 经验与判断【中】：量化数字 / 选型原则（每条标注（个人经验））"""
+
+_CAT_ORDER = {"A": 0, "B": 1, "C": 2}
+
+
+def plan_toc(client, rows: list[dict], cache: Path, cache_name: str,
+             console=None) -> dict | None:
+    """目录规划（T-K2.2/K.4 前置）：视频清单 → {title, chapters}，结果落缓存。
+
+    失败（LLM 异常/输出无效）返回 None，由调用方回退 GENERIC_TOC——目录规划
+    是增强而非依赖，绝不阻断出书。缓存失效键 = 内容指纹（rows 变化即重建）。
+    """
+    from dva.nlp.prompts import SYS_TOC, TOC_PLAN, TOC_SCHEMA
+
+    cf = cache / cache_name
+    if cf.exists():
+        try:
+            cached = json.loads(cf.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as exc:
+            log.warning("目录规划缓存损坏，重建（%s）：%s", cf.name, exc)
+            cf.unlink(missing_ok=True)
+        else:
+            if cached.get("title") and isinstance(cached.get("chapters"), list) \
+                    and cached["chapters"]:
+                return cached
+            log.warning("目录规划缓存无效，重建（%s）", cf.name)
+    vid_list = "\n".join(
+        f"[V{i}] 主题{r.get('theme') or '?'}：{(r.get('desc') or '')[:60]}"
+        for i, r in enumerate(rows, 1))
+    msgs = [{"role": "system", "content": SYS_TOC},
+            {"role": "user", "content": TOC_PLAN.format(total=len(rows), videos=vid_list)}]
+    try:
+        data, mode = client.chat_structured(msgs, TOC_SCHEMA, purpose="toc")
+    except Exception as exc:  # noqa: BLE001 —— 规划失败不阻断出书（回退通用目录）
+        log.warning("目录规划调用失败（回退通用目录）：%s", exc)
+        return None
+    if not (data and data.get("title") and isinstance(data.get("chapters"), list)
+            and data["chapters"]):
+        log.warning("目录规划输出无效（mode=%s），回退通用目录", mode)
+        return None
+    plan = {"title": str(data["title"])[:60],
+            "chapters": [{"title": str(c.get("title") or f"第{i}章"),
+                          "weight": str(c.get("weight") or "中"),
+                          "points": [str(p) for p in (c.get("points") or [])[:6]],
+                          "videos": str(c.get("videos") or "")}
+                         for i, c in enumerate(data["chapters"][:6], 1)]}
+    _atomic_write(cf, json.dumps(plan, ensure_ascii=False))
+    if console:
+        console.print(f"目录规划 ✓：《{plan['title']}》（{len(plan['chapters'])} 章）")
+    return plan
+
+
+def _safe_filename(title: str) -> str:
+    """书名 → 文件名：去掉 Windows 非法字符，限长 40。"""
+    import re
+
+    cleaned = re.sub(r'[\\/:*?"<>|]', "", str(title or "").strip()).strip()
+    return (cleaned or FALLBACK_TITLE)[:40]
+
+
+def _parse_vrange(spec: str, label_to_aid: dict[str, str]) -> list[str]:
+    """解析目录规划的覆盖范围（"V1~V30"/"V5"/"V1,V5"）→ 已知的 aweme_id 列表。"""
+    import re
+
+    out: list[str] = []
+    for part in str(spec or "").replace("，", ",").split(","):
+        part = part.strip()
+        m = re.fullmatch(r"V(\d+)\s*[~\-—至]\s*V?(\d+)", part, re.I)
+        if m:
+            lo, hi = int(m.group(1)), int(m.group(2))
+            out += [label_to_aid[f"V{n}"] for n in range(min(lo, hi), max(lo, hi) + 1)
+                    if f"V{n}" in label_to_aid]
+            continue
+        m = re.fullmatch(r"V(\d+)", part, re.I)
+        if m and f"V{int(m.group(1))}" in label_to_aid:
+            out.append(label_to_aid[f"V{int(m.group(1))}"])
+    return out
+
+
+def _assign_chapters(repo, sec_uid: str, plan: dict | None,
+                     rows: list[dict]) -> None:
+    """目录 → 条目回填（K.4）：chapters[].videos 区间解析为 aweme_id → UPDATE chapter。
+
+    未被任何章覆盖的条目 → chapter='未归类'（渲染时兜底节）。plan 缺省则不动
+    （渲染端把 NULL chapter 归入未归类/按类兜底分组）。
+    """
+    if not plan:
+        return
+    label_to_aid = {f"V{i}": r["aweme_id"] for i, r in enumerate(rows, 1)}
+    covered: list[str] = []
+    for ch in plan["chapters"]:
+        aids = _parse_vrange(ch.get("videos", ""), label_to_aid)
+        if aids:
+            covered += aids
+            qmarks = ",".join("?" for _ in aids)
+            repo.conn.execute(
+                f"UPDATE knowledge_points SET chapter=? "
+                f"WHERE sec_uid=? AND aweme_id IN ({qmarks})",
+                (ch["title"], sec_uid, *aids))
+    # 未覆盖的条目显式标记（与"目录规划后新增的条目"区分开）
+    if covered:
+        qmarks = ",".join("?" for _ in covered)
+        repo.conn.execute(
+            f"UPDATE knowledge_points SET chapter='未归类' "
+            f"WHERE sec_uid=? AND status IN ('active','unverified') "
+            f"AND aweme_id NOT IN ({qmarks})",
+            (sec_uid, *covered))
+    repo.conn.commit()
+
+
+def merge_points(client, repo, sec_uid: str, cfg, batch_size: int = 100,
+                 console=None) -> dict:
+    """条目归并（K.3）：active 条目按 chapter 分组分批 → LLM 合并实质相同条目。
+
+    合并组落新条目(active)，组员标 merged（保留溯源链，不删除）；ids 越界/重复
+    的组整组丢弃（宁可少合不可错合）；单批失败跳过不阻断；缓存内容寻址（B6）。
+    返回 {"batches", "merged", "new", "failed_batches"}。
+    """
+    from dva.nlp.prompts import MERGE_POINTS, MERGE_SCHEMA
+    from dva.db.repo import _now_iso
+
+    console = console or _quiet()
+    cache = cfg.paths.cache / "learn"
+    cache.mkdir(parents=True, exist_ok=True)
+    points = repo.points_for(sec_uid, status="active")
+    stats = {"batches": 0, "merged": 0, "new": 0, "failed_batches": 0}
+    if len(points) < 2:
+        return stats
+
+    model_identity = {"model": client.cfg.llm_model,
+                      "base_url": client.cfg.llm_base_url, "mode": client.mode}
+    # 按 chapter 分组 → 组内按 (category, id) 排序 → 切批
+    by_chapter: dict[str, list[dict]] = {}
+    for p in points:
+        by_chapter.setdefault(p.get("chapter") or "", []).append(p)
+    batches: list[tuple[str, list[dict]]] = []
+    for chapter, items in by_chapter.items():
+        items.sort(key=lambda p: (_CAT_ORDER.get(p["category"], 9), p["id"]))
+        for i in range(0, len(items), batch_size):
+            batch = items[i:i + batch_size]
+            if len(batch) >= 2:
+                batches.append((chapter, batch))
+            else:
+                stats["skipped_small"] = stats.get("skipped_small", 0) + 1
+
+    for chapter, batch in batches:
+        key = _fingerprint({"schema": 1, "chapter": chapter,
+                            "entries": batch, "model": model_identity,
+                            "prompt": MERGE_POINTS})[:20]
+        cf = cache / f"learn_merge_{sec_uid[:24]}_{key}.json"
+        groups = None
+        if cf.exists():
+            try:
+                groups = json.loads(cf.read_text(encoding="utf-8")).get("groups")
+            except (json.JSONDecodeError, OSError) as exc:
+                log.warning("归并缓存损坏，重建（%s）：%s", cf.name, exc)
+                cf.unlink(missing_ok=True)
+        if groups is None:
+            entries_text = "\n".join(
+                f"[id={p['id']}]（{p['source_label']}）{p['category']}: {p['content']}"
+                + (f" ｜引句：{p['quote']}" if p.get("quote") else "")
+                for p in batch)
+            msgs = [{"role": "user", "content": MERGE_POINTS.format(entries=entries_text)}]
+            try:
+                data, mode = client.chat_structured(msgs, MERGE_SCHEMA, purpose="merge")
+            except Exception as exc:  # noqa: BLE001 —— 单批失败跳过，不阻断出书
+                stats["failed_batches"] += 1
+                log.warning("归并批失败（跳过，%s 条保持 active）：%s", len(batch), exc)
+                continue
+            groups = data.get("groups") if isinstance(data, dict) else None
+            if not isinstance(groups, list):
+                log.warning("归并输出无效（mode=%s）→ 跳过本批", mode)
+                stats["failed_batches"] += 1
+                continue
+            _atomic_write(cf, json.dumps({"groups": groups}, ensure_ascii=False))
+        stats["batches"] += 1
+
+        batch_ids = {p["id"]: p for p in batch}
+        for g in groups:
+            if not isinstance(g, dict):
+                continue
+            ids = g.get("ids") or []
+            if (len(ids) < 2 or len(set(ids)) != len(ids)
+                    or not all(i in batch_ids for i in ids)):
+                log.warning("归并组 ids 非法（%s），整组丢弃", ids)
+                continue
+            members = [batch_ids[i] for i in ids]
+            content = str(g.get("content") or "").strip()
+            category = str(g.get("category") or members[0]["category"])
+            if category not in _CAT_ORDER:
+                category = members[0]["category"]
+            if not content:
+                continue
+            now = _now_iso()
+            chapter_db = chapter or None   # 分组键的 "" 归一化为 NULL（数据卫生）
+            marks = ",".join("?" for _ in ids)
+            repo.conn.execute(
+                f"UPDATE knowledge_points SET status='merged', updated_at=? "
+                f"WHERE id IN ({marks}) AND status='active'",
+                (now, *ids))
+            repo.conn.execute(
+                """
+                INSERT INTO knowledge_points
+                  (sec_uid, aweme_id, chapter, category, content, quote,
+                   source_t, source_label, model, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active', ?, ?)
+                """,
+                (sec_uid, members[0]["aweme_id"], chapter_db, category, content,
+                 str(g.get("quote") or members[0].get("quote") or ""),
+                 ",".join(m["source_label"] for m in members),
+                 client.cfg.llm_model, now, now))
+            stats["merged"] += len(ids)
+            stats["new"] += 1
+        repo.conn.commit()
+    if stats["merged"]:
+        console.print(f"归并 ✓：{stats['merged']} 条并入 {stats['new']} 条合并条目")
+    return stats
+
+
+def render_manual(points: list[dict], plan: dict | None, title: str = "") -> str:
+    """纯函数（K.4）：active 条目 + 目录 → markdown 手册。无 LLM、可单测、零幻觉。
+
+    章序 = plan 顺序（基础→进阶）；章内 A→B→C、来源序号升序；plan 为 None 时
+    按 category 三节兜底；chapter 为 NULL/未归类/不匹配任何章的条目进「未归类」。
+    merged/unverified/dropped 由调用方过滤（points_for 默认只取 active）。
+    """
+    import re
+
+    def _label_key(p):
+        m = re.search(r"V(\d+)", p.get("source_label") or "")
+        return int(m.group(1)) if m else 10 ** 9
+
+    def _line(p):
+        return f"- {p['content']}（{p['source_label']}）"
+
+    title = title or (plan or {}).get("title") or FALLBACK_TITLE
+    lines = [f"# 《{title}》", ""]
+    used: set[int] = set()
+    chapters = [(c["title"], c.get("weight") or "中")
+                for c in (plan or {}).get("chapters", [])]
+    for idx, (ctitle, weight) in enumerate(chapters, 1):
+        entries = sorted(
+            (p for p in points if p.get("chapter") == ctitle),
+            key=lambda p: (_CAT_ORDER.get(p["category"], 9), _label_key(p)))
+        if not entries:
+            continue
+        used |= {p["id"] for p in entries}
+        num = "一二三四五六七八"[idx - 1] if idx <= 8 else str(idx)
+        lines += [f"## 第{num}章 {ctitle}【{weight}】", ""]
+        lines += [_line(p) for p in entries] + [""]
+    rest = [p for p in points if p["id"] not in used]
+    if rest:
+        if chapters:  # 有目录但条目没归进任何章 → 显式未归类节（目录质量信号）
+            rest.sort(key=lambda p: (_CAT_ORDER.get(p["category"], 9), _label_key(p)))
+            lines += ["## 未归类", ""] + [_line(p) for p in rest] + [""]
+        else:         # 目录规划失败 → 按 category 三节兜底（GENERIC_TOC 精神）
+            for ckey, ctitle in (("A", "方法与设计经验"), ("B", "问题与解法"),
+                                 ("C", "经验与判断")):
+                entries = sorted(
+                    (p for p in rest if p["category"] == ckey),
+                    key=lambda p: (_label_key(p)))
+                if entries:
+                    lines += [f"## {ctitle}", ""] + [_line(p) for p in entries] + [""]
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def build_kb_manual(cfg, sec_uid: str, console=None) -> Path:
+    """条目库版手册（T-K2.2）：增量提取 → 动态目录 → 章节回填 → 归并 → 纯函数渲染。
+
+    与 build_manual（map-reduce 散文版）并存，供 T-K2.3 并排对比；
+    全链路增量幂等：重跑只处理新视频，渲染/归并走缓存。
+    """
+    from dataclasses import replace
+
+    from dva.config import require_llm_key
+    from dva.nlp.client import LLMClient
+
+    console = console or _quiet()
+    run_points(cfg, sec_uid, console=console)                    # 增量提取（幂等）
+    _conn, repo = _open_repo(cfg.paths.db)
+    rows = _load_rows(repo, sec_uid)
+    if not rows:
+        raise RuntimeError("无可用转写——先跑 dva extract（需要 transcripts+summaries）")
+
+    lcfg = replace(cfg, llm_model=cfg.llm_model_learn or cfg.llm_model,
+                   llm_base_url=cfg.llm_base_url_learn or cfg.llm_base_url)
+    lkey = require_llm_key("DVA_LLM_KEY_LEARN")
+    client = LLMClient(lcfg, mode="json_object", api_key=lkey)
+    cache = cfg.paths.cache / "learn"
+    cache.mkdir(parents=True, exist_ok=True)
+
+    plan = plan_toc(client, rows, cache, f"kb_toc_{sec_uid[:24]}_r{len(rows)}.json",
+                    console)
+    _assign_chapters(repo, sec_uid, plan, rows)
+    merge_points(client, repo, sec_uid, cfg, console=console)
+    points = repo.points_for(sec_uid)                            # 仅 active
+    title = (plan or {}).get("title") or FALLBACK_TITLE
+    md = render_manual(points, plan, title=title)
+    out_dir = cfg.paths.reports / sec_uid[:24]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / f"{_safe_filename(title)}.md"
+    _atomic_write(path, md)
+    repo.save_learn(sec_uid, lcfg.llm_model, len(rows), md, path)
+    console.print(f"[bold]知识库手册已生成：{path}（{len(md)} 字）[/bold]")
+    return path
+
+
 def build_manual(cfg, sec_uid: str, console=None) -> Path:
     """全量合成：map（缓存）→ 两级 reduce（终稿纯文本+续写）→ 落盘落库。
 
