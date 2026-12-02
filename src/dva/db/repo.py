@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,6 +11,8 @@ from pathlib import Path
 from dva.models import BlogMeta, OcrFrame, Step, Transcript, VideoMeta, VideoSummary
 
 TZR = timezone.utc
+
+log = logging.getLogger("dva.repo")
 
 
 def _now_iso() -> str:
@@ -223,6 +226,125 @@ class Repo:
             (sec_uid, _now_iso(), model, video_total, manual_md, str(manual_path)),
         )
         self.conn.commit()
+
+    # ---- 知识条目（knowledge_points，实现文档 K.1 / 边界审核 B3/B10）-------
+    def add_points(self, sec_uid: str, aweme_id: str, label: str,
+                   points: list, full_text: str, segments: list | None,
+                   model: str) -> tuple[int, int]:
+        """批量落库，返回 (active 数, unverified 数)。
+
+        quote 分诊：归一化后命中转写 → active 并回填 source_t；非空但未命中 →
+        unverified（保留人工核查，绝不删除）；空 quote → active 视频级条目
+        （PointDraft 约定）。单视频条目截断 ≤8（B3），超出丢弃并告警。
+        """
+        from dva.nlp.points import locate_quote, verify_quote
+
+        pts = list(points)[:8]
+        if len(points) > 8:
+            log.warning("aweme %s 条目超上限，截断（%d→8）", aweme_id, len(points))
+        n_active = n_unverified = 0
+        for p in pts:
+            content = str(p.content or "").strip()
+            if not content:
+                continue
+            quote = str(p.quote or "").strip()
+            if quote and verify_quote(quote, full_text):
+                status, t = "active", locate_quote(quote, segments or [])
+                n_active += 1
+            elif quote:
+                status, t = "unverified", None
+                n_unverified += 1
+            else:
+                status, t = "active", None
+                n_active += 1
+            now = _now_iso()
+            self.conn.execute(
+                """
+                INSERT INTO knowledge_points
+                  (sec_uid, aweme_id, chapter, category, content, quote,
+                   source_t, source_label, model, status, created_at, updated_at)
+                VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (sec_uid, aweme_id, p.category, content, quote, t, label,
+                 model, status, now, now),
+            )
+        self.conn.commit()
+        return n_active, n_unverified
+
+    def has_points(self, aweme_id: str) -> bool:
+        """增量幂等判据（K.2/D6）：任意 status 的条目存在即视为已提取。"""
+        row = self.conn.execute(
+            "SELECT 1 FROM knowledge_points WHERE aweme_id=? LIMIT 1",
+            (aweme_id,)).fetchone()
+        return row is not None
+
+    def points_for(self, sec_uid: str, status: str | None = "active") -> list[dict]:
+        """按博主取条目；status=None 取全部（评估用）。顺序=category→来源→id。"""
+        if status is None:
+            rows = self.conn.execute(
+                "SELECT * FROM knowledge_points WHERE sec_uid=? "
+                "ORDER BY category, aweme_id, id", (sec_uid,)).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM knowledge_points WHERE sec_uid=? AND status=? "
+                "ORDER BY category, aweme_id, id", (sec_uid, status)).fetchall()
+        return [dict(r) for r in rows]
+
+    def points_for_video(self, aweme_id: str) -> list[dict]:
+        rows = self.conn.execute(
+            "SELECT * FROM knowledge_points WHERE aweme_id=? ORDER BY id",
+            (aweme_id,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_point_status(self, point_id: int, status: str) -> None:
+        """人工下架/恢复；merged 只允许归并流程写入（K.1 守卫）。"""
+        if status == "merged":
+            raise ValueError("merged 状态只允许归并流程写入（merge_points）")
+        cur = self.conn.execute(
+            "UPDATE knowledge_points SET status=?, updated_at=? WHERE id=?",
+            (status, _now_iso(), point_id))
+        if cur.rowcount == 0:
+            raise ValueError(f"条目不存在: id={point_id}")
+        self.conn.commit()
+
+    def purge_points(self, sec_uid: str, aweme_id: str | None = None) -> int:
+        """物理删除——重新提取入口，仅显式触发（B10：条目只增不自动删）。"""
+        if aweme_id:
+            cur = self.conn.execute(
+                "DELETE FROM knowledge_points WHERE sec_uid=? AND aweme_id=?",
+                (sec_uid, aweme_id))
+        else:
+            cur = self.conn.execute(
+                "DELETE FROM knowledge_points WHERE sec_uid=?", (sec_uid,))
+        self.conn.commit()
+        return cur.rowcount
+
+    def search_points(self, sec_uid: str, kw: str, limit: int = 50) -> list[dict]:
+        """关键词找条目（技术方案 D2：LIKE 起步；%/_ 转义防通配误命中）。"""
+        if not (kw or "").strip():
+            return []
+        escaped = (kw.replace("\\", "\\\\")
+                     .replace("%", "\\%").replace("_", "\\_"))
+        rows = self.conn.execute(
+            "SELECT * FROM knowledge_points WHERE sec_uid=? AND status='active' "
+            "AND content LIKE ? ESCAPE '\\' ORDER BY category, id LIMIT ?",
+            (sec_uid, f"%{escaped}%", int(limit))).fetchall()
+        return [dict(r) for r in rows]
+
+    def points_stats(self, sec_uid: str) -> dict[str, dict[str, int]]:
+        """两维计数（UI 徽章与 B3 预警用）：{"by_status":…, "by_category":…}。"""
+        rows = self.conn.execute(
+            "SELECT status, COUNT(*) AS n FROM knowledge_points WHERE sec_uid=? "
+            "GROUP BY status", (sec_uid,)).fetchall()
+        out: dict[str, dict[str, int]] = {
+            "by_status": {r["status"]: int(r["n"]) for r in rows},
+            "by_category": {},
+        }
+        rows = self.conn.execute(
+            "SELECT category, COUNT(*) AS n FROM knowledge_points WHERE sec_uid=? "
+            "GROUP BY category", (sec_uid,)).fetchall()
+        out["by_category"] = {r["category"]: int(r["n"]) for r in rows}
+        return out
 
     # ---- 状态机（task_state）---------------------------------------------
     def retry_errors(self, sec_uid: str, step: str | None = None) -> int:

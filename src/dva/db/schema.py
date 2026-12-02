@@ -72,8 +72,27 @@ CREATE TABLE IF NOT EXISTS task_state (
   PRIMARY KEY (aweme_id, step)
 );
 
+-- 知识条目库（实现文档 K.1）：唯一事实源，手册/UI/搜索都是它的视图。
+-- chapter 由目录规划后回填（可空）；status 生命周期 active/unverified/merged/dropped。
+CREATE TABLE IF NOT EXISTS knowledge_points (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  sec_uid TEXT NOT NULL,
+  aweme_id TEXT NOT NULL,
+  chapter TEXT,
+  category TEXT NOT NULL,
+  content TEXT NOT NULL,
+  quote TEXT DEFAULT '',
+  source_t REAL,
+  source_label TEXT DEFAULT '',
+  model TEXT DEFAULT '',
+  status TEXT DEFAULT 'active',
+  created_at TEXT, updated_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_videos_sec ON videos (sec_uid);
 CREATE INDEX IF NOT EXISTS idx_state_step ON task_state (aweme_id, step);
+CREATE INDEX IF NOT EXISTS idx_points_sec ON knowledge_points (sec_uid);
+CREATE INDEX IF NOT EXISTS idx_points_src ON knowledge_points (aweme_id);
 """
 
 

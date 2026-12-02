@@ -134,6 +134,21 @@ class SummaryDegraded(BaseModel):
     mode: Literal["degraded", "refused"]
 
 
+class PointDraft(BaseModel):
+    """知识条目提取输出目标 schema（实现文档 K.1/K.2）。
+
+    quote：≤30 字转写原文片段，LLM 须**原样照抄**（含错别字——content 才用正确
+    术语），空 = 视频级条目。quote 校验与时间戳定位在 repo.add_points 落库时
+    进行（nlp/points.verify_quote），编造引句在入库前即被拦为 unverified。
+    """
+
+    model_config = {"extra": "ignore"}
+
+    category: Literal["A", "B", "C"]
+    content: str = Field(min_length=1)
+    quote: str = ""
+
+
 def parse_post_page(entry: dict) -> tuple[list[VideoMeta], bool]:
     """aweme/post 响应 → (视频列表, has_more)。解析唯一收口，纯函数。"""
     items: list[VideoMeta] = []
