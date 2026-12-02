@@ -33,17 +33,37 @@ def verify_quote(quote: str, full_text: str) -> bool:
 
 
 def locate_quote(quote: str, segments: list) -> float | None:
-    """quote → 首个包含它的转写段的 start 秒；找不到返回 None（视频级兜底）。
+    """quote → 起始字符所在段的 start 秒；找不到返回 None（视频级兜底）。
 
+    实测教训（T-K3.1 真机）：ASR 段粒度 2~4s（≈10~20 字），30 字引句常跨多段，
+    单段包含匹配几乎必然失败 → 改为拼接全文 + 字符位置回溯到引句起始所在段。
     segments 为 transcripts.segments 的 dict 列表（start/end/text）。
     """
     q = _norm(quote)
     if not q or len(q) > _MAX_QUOTE_CHARS:
         return None
+    parts: list[str] = []
+    spans: list[tuple[int, float]] = []   # (拼接后起始字符位, 段 start)
+    pos = 0
     for seg in segments or []:
-        if q in _norm(seg.get("text") or ""):
-            try:
-                return float(seg["start"])
-            except (KeyError, TypeError, ValueError):
-                return None
-    return None
+        text = _norm(seg.get("text") or "")
+        if not text:
+            continue
+        try:
+            start = float(seg["start"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        spans.append((pos, start))
+        parts.append(text)
+        pos += len(text)
+    concat = "".join(parts)
+    idx = concat.find(q)
+    if idx < 0:
+        return None
+    hit = None
+    for start_char, seg_start in spans:   # spans 按起点升序 → 取引句起始所在段
+        if start_char <= idx:
+            hit = seg_start
+        else:
+            break
+    return hit

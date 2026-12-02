@@ -44,6 +44,17 @@ def test_locate_quote_miss_or_empty_returns_none():
     assert locate_quote("腻子没干透", []) is None
 
 
+def test_locate_quote_spans_multiple_segments():
+    """实测教训：30 字引句常跨多个 ASR 段（段粒度 2~4s）→ 拼接全文后定位。"""
+    segs = [
+        {"start": 0.0, "end": 4.0, "text": "先说结论，现在大概是转了一个月左右"},
+        {"start": 4.0, "end": 8.5, "text": "腻子没干透你就刷漆"},
+        {"start": 8.5, "end": 12.0, "text": "后期必裂，返工成本翻倍"},
+    ]
+    assert locate_quote("腻子没干透你就刷漆后期必裂", segs) == 4.0   # 起始所在段
+    assert locate_quote("先说结论现在大概", segs) == 0.0
+
+
 # ---- repo.add_points 分诊--------------------------------------------------
 
 def _drafts():

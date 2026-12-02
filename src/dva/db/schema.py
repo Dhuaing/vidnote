@@ -74,6 +74,8 @@ CREATE TABLE IF NOT EXISTS task_state (
 
 -- 知识条目库（实现文档 K.1）：唯一事实源，手册/UI/搜索都是它的视图。
 -- chapter 由目录规划后回填（可空）；status 生命周期 active/unverified/merged/dropped。
+-- merged_at：该条目经历过归并的时间（归并产物写入；用于归并幂等——只归并从未
+--   被归并过的条目，防止每次重建手册重复归并/标签叠加，T-K3.1 实测教训）。
 CREATE TABLE IF NOT EXISTS knowledge_points (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   sec_uid TEXT NOT NULL,
@@ -86,6 +88,7 @@ CREATE TABLE IF NOT EXISTS knowledge_points (
   source_label TEXT DEFAULT '',
   model TEXT DEFAULT '',
   status TEXT DEFAULT 'active',
+  merged_at TEXT,
   created_at TEXT, updated_at TEXT
 );
 
@@ -96,7 +99,7 @@ CREATE INDEX IF NOT EXISTS idx_points_src ON knowledge_points (aweme_id);
 """
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -119,6 +122,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
             if name not in columns:
                 conn.execute(f"ALTER TABLE summaries ADD COLUMN {name} {declaration}")
         conn.execute("PRAGMA user_version=1")
+        conn.commit()
+
+    if version < 2:
+        # v2（T-K3.1 实测）：knowledge_points 增补 merged_at——老库 ALTER 补列，
+        # 已有行置 NULL（视为未归并，下一轮 kb 会统一归并一次）。
+        if version >= 1:  # 新建库由 DDL 直接带列，仅老库需要 ALTER
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(knowledge_points)")}
+            if cols and "merged_at" not in cols:
+                conn.execute("ALTER TABLE knowledge_points ADD COLUMN merged_at TEXT")
+        conn.execute("PRAGMA user_version=2")
         conn.commit()
 
 

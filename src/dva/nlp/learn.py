@@ -290,6 +290,15 @@ GENERIC_TOC = """全书结构（按此权重组织）：
 _CAT_ORDER = {"A": 0, "B": 1, "C": 2}
 
 
+def _norm_chapter_title(t: str) -> str:
+    """章名归一化：剥离 LLM 自带的"第X章"前缀（实测 T-K3.1——plan 原样存储会导致
+    render 的"第N章"序号重复；归一化必须在 plan 层做，assign/render/API 共用）。
+    """
+    import re
+
+    return re.sub(r"^第[一二三四五六七八九十\d]+章[：:\s]*", "", str(t or "")).strip()
+
+
 def plan_toc(client, rows: list[dict], cache: Path, cache_name: str,
              console=None) -> dict | None:
     """目录规划（T-K2.2/K.4 前置）：视频清单 → {title, chapters}，结果落缓存。
@@ -309,6 +318,9 @@ def plan_toc(client, rows: list[dict], cache: Path, cache_name: str,
         else:
             if cached.get("title") and isinstance(cached.get("chapters"), list) \
                     and cached["chapters"]:
+                # 老缓存章名可能带"第X章"前缀——读取时统一归一化（幂等）
+                for c in cached["chapters"]:
+                    c["title"] = _norm_chapter_title(c["title"])
                 return cached
             log.warning("目录规划缓存无效，重建（%s）", cf.name)
     vid_list = "\n".join(
@@ -326,7 +338,7 @@ def plan_toc(client, rows: list[dict], cache: Path, cache_name: str,
         log.warning("目录规划输出无效（mode=%s），回退通用目录", mode)
         return None
     plan = {"title": str(data["title"])[:60],
-            "chapters": [{"title": str(c.get("title") or f"第{i}章"),
+            "chapters": [{"title": _norm_chapter_title(c.get("title")) or f"第{i}章",
                           "weight": str(c.get("weight") or "中"),
                           "points": [str(p) for p in (c.get("points") or [])[:6]],
                           "videos": str(c.get("videos") or "")}
@@ -401,6 +413,9 @@ def merge_points(client, repo, sec_uid: str, cfg, batch_size: int = 100,
 
     合并组落新条目(active)，组员标 merged（保留溯源链，不删除）；ids 越界/重复
     的组整组丢弃（宁可少合不可错合）；单批失败跳过不阻断；缓存内容寻址（B6）。
+    幂等保障（实测教训 T-K3.1）：归并产物（source_label 含逗号的组合标签）不参与
+    下一轮归并——否则每次重建手册 active 集合都变、内容寻址缓存必失效、标签无限
+    叠加（V8,V46,V24…）并重复烧钱。
     返回 {"batches", "merged", "new", "failed_batches"}。
     """
     from dva.nlp.prompts import MERGE_POINTS, MERGE_SCHEMA
@@ -409,7 +424,8 @@ def merge_points(client, repo, sec_uid: str, cfg, batch_size: int = 100,
     console = console or _quiet()
     cache = cfg.paths.cache / "learn"
     cache.mkdir(parents=True, exist_ok=True)
-    points = repo.points_for(sec_uid, status="active")
+    points = [p for p in repo.points_for(sec_uid, status="active")
+              if not p.get("merged_at")]   # 只归并从未被归并过的条目（幂等，见 docstring）
     stats = {"batches": 0, "merged": 0, "new": 0, "failed_batches": 0}
     if len(points) < 2:
         return stats
@@ -482,20 +498,20 @@ def merge_points(client, repo, sec_uid: str, cfg, batch_size: int = 100,
             chapter_db = chapter or None   # 分组键的 "" 归一化为 NULL（数据卫生）
             marks = ",".join("?" for _ in ids)
             repo.conn.execute(
-                f"UPDATE knowledge_points SET status='merged', updated_at=? "
-                f"WHERE id IN ({marks}) AND status='active'",
-                (now, *ids))
+                f"UPDATE knowledge_points SET status='merged', merged_at=?, "
+                f"updated_at=? WHERE id IN ({marks}) AND status='active'",
+                (now, now, *ids))
             repo.conn.execute(
                 """
                 INSERT INTO knowledge_points
                   (sec_uid, aweme_id, chapter, category, content, quote,
-                   source_t, source_label, model, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active', ?, ?)
+                   source_t, source_label, model, status, merged_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active', ?, ?, ?)
                 """,
                 (sec_uid, members[0]["aweme_id"], chapter_db, category, content,
                  str(g.get("quote") or members[0].get("quote") or ""),
-                 ",".join(m["source_label"] for m in members),
-                 client.cfg.llm_model, now, now))
+                 ",".join(dict.fromkeys(m["source_label"] for m in members)),
+                 client.cfg.llm_model, now, now, now))
             stats["merged"] += len(ids)
             stats["new"] += 1
         repo.conn.commit()

@@ -177,7 +177,8 @@ def test_merge_points_merges_and_guards(repo):
                    if r["status"] == "merged"]
     assert len(merged_rows) == 2                              # 组员标 merged 不删
     assert len(active) == 2                                   # 合并条目 + 未合并的 A
-    new = next(r for r in active if r["source_label"] == "V1,V1")
+    new = next(r for r in active if r["content"].startswith("墙面开裂"))
+    assert new["source_label"] == "V1"      # 同视频两条合并 → 去重后单标签
     assert new["category"] == "B" and new["chapter"] is None
     assert new["aweme_id"] == "a0"                            # 锚定第一来源
 
