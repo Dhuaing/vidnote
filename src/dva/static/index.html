@@ -348,6 +348,8 @@ function renderSteps(st) {
 async function loadVideos() {
   try {
     const vids = await api(`/api/bloggers/${state.secUid}/videos?limit=50`);
+    const body = $("videos-body");
+    body.classList.remove("empty");   // 实测教训：empty 类残留会继承居中+大内边距到表格
     const B = { structured: ["ok", "已摘要"], degraded: ["warn", "降级"], refused: ["err", "拒答"] };
     $("videos-body").innerHTML = vids.length ? `<table>
       <thead><tr><th>#</th><th>标题</th><th>主题</th><th class="num">赞</th><th>摘要</th></tr></thead>
@@ -382,7 +384,9 @@ async function loadLearn() {
 async function loadUsage() {
   try {
     const u = await api("/api/usage");
-    $("usage-body").innerHTML = u.rows.length ? `<table>
+    const body = $("usage-body");
+    body.classList.remove("empty");   // 实测教训：empty 类残留会继承居中+大内边距到表格
+    body.innerHTML = u.rows.length ? `<table>
       <thead><tr><th>模型</th><th>用途</th><th class="num">次数</th><th class="num">输入 tok</th><th class="num">输出 tok</th><th class="num">成本(估)</th></tr></thead>
       <tbody>${u.rows.map(r => `<tr><td>${esc(r.model)}</td><td>${esc(r.purpose)}</td>
         <td class="num">${r.calls}</td><td class="num">${r.prompt_tokens}</td>
