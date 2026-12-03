@@ -514,6 +514,7 @@ const kbApp = Vue.createApp({
     </div>
   </div>`
 }).mount("#kb-root");
+window.kbApp = kbApp;   // const 不挂 window——kbLoad() 依赖 window.kbApp 判断（实测教训）
 
 /* ---- 启动：轮询节奏 ---- */
 setInterval(refresh, 2500);
