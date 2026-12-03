@@ -464,6 +464,31 @@ def kb(target: str) -> None:
     build_kb_manual(cfg, sec_uid, console=console)
 
 
+@app.command("eval-golden")
+def eval_golden_cmd(
+    target: str,
+    init: bool = typer.Option(False, "--init", help="生成人工标注模板（已存在需 --force）"),
+    force: bool = typer.Option(False, "--force", help="覆盖已存在的模板"),
+    size: int = typer.Option(20, "--size", help="模板抽样视频数"),
+) -> None:
+    """知识条目金标准（P13）：--init 生成标注模板；人工标注 keywords 后运行比对——召回 <80% 退出码 1。"""
+    from dva.browser.profile import resolve_target
+    from dva.config import load_config
+    from dva.evals import init_golden_template, run_golden_eval
+
+    cfg = load_config()
+    sec_uid = resolve_target(target)
+    if init:
+        path = init_golden_template(cfg, sec_uid, size=size,
+                                    console=console, force=force)
+        console.print(f"人工登记 items[].points.keywords 后重跑："
+                      f"[bold]dva eval-golden {target[:24]}…[/bold]（去掉 --init）")
+        return
+    out = run_golden_eval(cfg, sec_uid, console=console)
+    if not out["pass"]:
+        raise typer.Exit(1)
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")
