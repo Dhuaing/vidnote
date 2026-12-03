@@ -625,6 +625,9 @@ def load_toc_plan(cfg, sec_uid: str) -> dict | None:
             return None
         if plan.get("title") and isinstance(plan.get("chapters"), list) \
                 and plan["chapters"]:
+            # 与 plan_toc 缓存读取路径同规则：章名归一化（DB 里的 chapter 是归一化值）
+            for c in plan["chapters"]:
+                c["title"] = _norm_chapter_title(c["title"])
             return plan
     return None
 

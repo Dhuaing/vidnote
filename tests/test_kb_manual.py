@@ -123,6 +123,23 @@ def test_parse_vrange_variants():
     assert _parse_vrange("", label) == []
 
 
+def test_load_toc_plan_normalizes_chapter_titles(tmp_path):
+    """回归：API 侧读取缓存必须与 plan_toc 同规则归一化章名——否则 /kb 章节计数
+    与 DB chapter（归一化值）对不上，全部显示 0（T-K3.2 走查实测）。"""
+    from dva.nlp.learn import load_toc_plan
+
+    cfg = load_config(root=pathlib_tmp())
+    cache = cfg.paths.cache / "learn"
+    cache.mkdir(parents=True, exist_ok=True)
+    sec = "sec-test-abcdef"
+    (cache / f"kb_toc_{sec[:24]}_r3.json").write_text(json.dumps({
+        "title": "手册", "chapters": [
+            {"title": "第一章：认知重塑", "weight": "最重", "points": [], "videos": "V1~V3"},
+        ]}), encoding="utf-8")
+    plan = load_toc_plan(cfg, sec)
+    assert plan["chapters"][0]["title"] == "认知重塑"    # 前缀已剥离
+
+
 def test_render_manual_grouping_and_fallback(repo):
     from dva.nlp.learn import render_manual
 
