@@ -43,7 +43,7 @@ def summarize_video(client, meta: dict, transcript: dict | None,
     aid = meta["aweme_id"]
     full = str((transcript or {}).get("full_text") or "")
     user = USER_VIDEO.format(
-        desc=str(meta.get("desc") or ""),
+        description=str(meta.get("description") or ""),
         hashtags=" ".join(f"#{h}" for h in (meta.get("hashtags") or [])),
         transcript=clip_transcript(full),
         ocr_residual=ocr_residual(ocrs),
@@ -85,7 +85,7 @@ def _summary_provenance(meta: dict, transcript: dict | None, ocrs: list, cfg) ->
         prompt_payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")).hexdigest()
     user = USER_VIDEO.format(
-        desc=str(meta.get("desc") or ""),
+        description=str(meta.get("description") or ""),
         hashtags=" ".join(f"#{h}" for h in (meta.get("hashtags") or [])),
         transcript=clip_transcript(str((transcript or {}).get("full_text") or "")),
         ocr_residual=ocr_residual(ocrs),

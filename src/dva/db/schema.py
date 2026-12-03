@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS bloggers (
 CREATE TABLE IF NOT EXISTS videos (
   aweme_id TEXT PRIMARY KEY,
   sec_uid TEXT,
-  desc TEXT, hashtags TEXT,
+  description TEXT, hashtags TEXT,      -- v4: desc→description（desc 撞 SQL 保留字，#2）
   create_time INTEGER, duration INTEGER,
   aweme_type INTEGER,
   digg_count INTEGER, comment_count INTEGER, share_count INTEGER, collect_count INTEGER, play_count INTEGER,
@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS knowledge_points (
   model TEXT DEFAULT '',
   status TEXT DEFAULT 'active',
   merged_at TEXT,
+  merged_into INTEGER,                  -- v4: 归并产物 id（归并链递归查询，#3）
   difficulty TEXT,
   created_at TEXT, updated_at TEXT
 );
@@ -100,11 +101,16 @@ CREATE INDEX IF NOT EXISTS idx_points_src ON knowledge_points (aweme_id);
 """
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    """执行向前兼容的 SQLite 迁移；每个版本只执行一次。"""
+    """执行向前兼容的 SQLite 迁移；每个版本只执行一次。
+
+    评审 #8 采纳：外键约束默认关闭，连接建立时显式开启——否则 DDL 里的
+    FOREIGN KEY 只是装饰。
+    """
+    conn.execute("PRAGMA foreign_keys = ON")
     version = int(conn.execute("PRAGMA user_version").fetchone()[0])
     if version > SCHEMA_VERSION:
         raise RuntimeError(
@@ -143,6 +149,21 @@ def _migrate(conn: sqlite3.Connection) -> None:
             if cols and "difficulty" not in cols:
                 conn.execute("ALTER TABLE knowledge_points ADD COLUMN difficulty TEXT")
         conn.execute("PRAGMA user_version=3")
+        conn.commit()
+
+    if version < 4:
+        # v4（schema 评审采纳 #2/#3）：
+        # a) videos.desc → description（desc 撞 SQL 排序保留字，工具链歧义）；
+        # b) knowledge_points.merged_into——归并链递归查询（merged_at 只记何时，
+        #    记不出"归并到了谁"）。
+        if version >= 1:
+            vcols = {r["name"] for r in conn.execute("PRAGMA table_info(videos)")}
+            if vcols and "desc" in vcols:
+                conn.execute("ALTER TABLE videos RENAME COLUMN desc TO description")
+            kcols = {r["name"] for r in conn.execute("PRAGMA table_info(knowledge_points)")}
+            if kcols and "merged_into" not in kcols:
+                conn.execute("ALTER TABLE knowledge_points ADD COLUMN merged_into INTEGER")
+        conn.execute("PRAGMA user_version=4")
         conn.commit()
 
 

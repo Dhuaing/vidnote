@@ -47,7 +47,7 @@ class BlogMeta(BaseModel):
 class VideoMeta(BaseModel):
     aweme_id: str
     sec_uid: str = ""
-    desc: str = ""
+    description: str = ""
     hashtags: list[str] = Field(default_factory=list)
     create_time: int = 0  # unix 秒
     duration: int = 0  # 秒
@@ -76,7 +76,7 @@ class VideoMeta(BaseModel):
         return cls(
             aweme_id=str(aw.get("aweme_id") or ""),
             sec_uid=sec_uid or str(((aw.get("author") or {}).get("sec_uid")) or ""),
-            desc=desc,
+            description=desc,
             hashtags=_HASHTAG_RE.findall(desc),
             create_time=int(aw.get("create_time") or 0),
             duration=max(0, duration),

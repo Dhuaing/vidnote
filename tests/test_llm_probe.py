@@ -187,7 +187,7 @@ def test_ocr_residual_truncates():
 # ---- summarize_video 三态 --------------------------------------------------
 
 def _meta():
-    return {"aweme_id": "a1", "desc": "标题", "hashtags": ["AI", "编程"]}
+    return {"aweme_id": "a1", "description": "标题", "hashtags": ["AI", "编程"]}
 
 
 def _transcript():
@@ -482,7 +482,7 @@ def test_retry_errors_resets(tmp_path):
 def test_summary_provenance_fingerprint_tracks_prompt_input_and_model(cfg):
     import dva.nlp.summarize as sz
 
-    meta = {"aweme_id": "a1", "desc": "标题", "hashtags": ["AI"]}
+    meta = {"aweme_id": "a1", "description": "标题", "hashtags": ["AI"]}
     transcript = {"full_text": "第一版口播"}
     p1, i1 = sz._summary_provenance(meta, transcript, [], cfg)
     p2, i2 = sz._summary_provenance(meta, transcript, [], cfg)

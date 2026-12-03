@@ -141,7 +141,7 @@ def extract_one(aweme_id: str, cfg, steps: tuple[str, ...], repo, ctx,
                     if art is None:
                         repo.update_task(aweme_id, Step.ASR, "error", "无可播放地址")
                         return "error"
-                t = asr_transcribe(wav, str(row.get("desc") or ""), cfg)
+                t = asr_transcribe(wav, str(row.get("description") or ""), cfg)
                 t.aweme_id = aweme_id
                 repo.set_transcript(t)
                 ok = bool(t.full_text)

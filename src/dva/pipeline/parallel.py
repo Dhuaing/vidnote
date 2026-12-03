@@ -263,7 +263,7 @@ def _advance(cfg, repo, ctx, aid: str, row: dict, steps, worker: _Worker,
 
     if need_asr:
         worker.submit("asr", aid, _transcribe_job, art.wav,
-                      str(row.get("desc") or ""), cfg)
+                      str(row.get("description") or ""), cfg)
         if need_ocr:
             held_ocr[aid] = _HeldOcr(frames=art.frames)  # 等 ASR 落库再提交
     elif need_ocr:  # 字幕已命中 → transcript 现成，直接提交

@@ -18,7 +18,7 @@ SYS_VIDEO = """你是短视频内容分析师。以下给你: (1)标题与文案
 theme(主题分类,≤12字), content_type(类型), one_liner(一句话,≤40字),
 key_points(3-8条要点,每条≤30字, 含可验证事实), entities(人名/产品/数据,可空), hook_analysis(开头钩子描述,≤30字)。"""
 
-USER_VIDEO = """标题文案: {desc}
+USER_VIDEO = """标题文案: {description}
 话题标签: {hashtags}
 语音全文: {transcript}
 画面残差: {ocr_residual}
@@ -57,7 +57,7 @@ quote(≤30字,从语音全文中**原样照抄**的连续片段,用于定位;�
 difficulty 按学习者的前置知识要求判定，不按内容长短；
 单条视频通常 1~6 条，确实无干货输出 {"points": []}。"""
 
-USER_POINTS = """标题文案: {desc}
+USER_POINTS = """标题文案: {description}
 话题标签: {hashtags}
 语音全文: {transcript}
 画面残差: {ocr_residual}

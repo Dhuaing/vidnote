@@ -183,7 +183,7 @@ def extract_points_cached(client, row: dict, full_text: str, ocrs: list, cache: 
     except (json.JSONDecodeError, TypeError):
         hashtags = ""
     user = USER_POINTS.format(
-        desc=str(row.get("desc") or ""),
+        description=str(row.get("description") or ""),
         hashtags=hashtags,
         transcript=clip_transcript(full_text),
         ocr_residual=ocr_residual(ocrs),
@@ -704,7 +704,7 @@ def build_manual(cfg, sec_uid: str, console=None) -> Path:
             continue
         vid_list = "\n".join(
             f"[V{(bi - 1) * batch_size + j}] ID{r['aweme_id']} 赞{r['digg_count']} "
-            f"主题{r['theme']}：{(r['desc'] or '')[:50]}\n转写：{r['full_text'][:1600]}"
+            f"主题{r['theme']}：{(r['description'] or '')[:50]}\n转写：{r['full_text'][:1600]}"
             for j, r in enumerate(batch, 1))
         msgs = [{"role": "system", "content": _MAP_SYS},
                 {"role": "user", "content": LEARN_MAP.format(
@@ -832,7 +832,7 @@ def _load_rows(repo, sec_uid: str) -> list[dict]:
     """有转写且有摘要的视频，按赞排序（赞高≈信息密度高的排在批次前面）。"""
     rows = repo.conn.execute(
         """
-        SELECT v.aweme_id, v.desc, v.hashtags, v.digg_count, s.theme, t.full_text
+        SELECT v.aweme_id, v.description, v.hashtags, v.digg_count, s.theme, t.full_text
         FROM videos v
         JOIN summaries s ON s.aweme_id = v.aweme_id
         JOIN transcripts t ON t.aweme_id = v.aweme_id

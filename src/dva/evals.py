@@ -41,7 +41,7 @@ def _open_repo(db_path):
 def pick_golden(repo, size: int = 15) -> list[dict]:
     """金标准集：degraded/refused 全收（帽 = size 的一半）+ 赞高 structured 补足。"""
     rows = repo.conn.execute(
-        """SELECT v.aweme_id, v.digg_count, v.desc, v.hashtags, s.status
+        """SELECT v.aweme_id, v.digg_count, v.description, v.hashtags, s.status
            FROM videos v
            JOIN transcripts t ON t.aweme_id = v.aweme_id
            JOIN summaries s ON s.aweme_id = v.aweme_id
@@ -68,7 +68,7 @@ def run_eval(cfg, size: int = 15, console=None) -> dict:
             hashtags = json.loads(r["hashtags"]) if r["hashtags"] else []
         except json.JSONDecodeError:
             hashtags = []
-        meta = {"aweme_id": aid, "desc": r["desc"] or "", "hashtags": hashtags}
+        meta = {"aweme_id": aid, "description": r["description"] or "", "hashtags": hashtags}
         t0 = time.perf_counter()
         status, _obj = summarize_video(client, meta, repo.get_transcript(aid),
                                        repo.get_ocr(aid), cfg)
@@ -126,7 +126,7 @@ def init_golden_template(cfg, sec_uid: str, size: int = 20, console=None,
         raise RuntimeError(f"金标准文件已存在: {gp}（覆盖请加 --force）")
     _conn, repo = _open_repo(cfg.paths.db)
     rows = repo.conn.execute(
-        """SELECT v.aweme_id, v.desc, t.full_text
+        """SELECT v.aweme_id, v.description, t.full_text
            FROM videos v
            JOIN transcripts t ON t.aweme_id = v.aweme_id
            JOIN summaries s ON s.aweme_id = v.aweme_id
@@ -149,7 +149,7 @@ def init_golden_template(cfg, sec_uid: str, size: int = 20, console=None,
     picked += [r for _n, r in empty[:size - len(picked)]]
     picked = picked[:size]
 
-    items = [{"aweme_id": r["aweme_id"], "desc": (r["desc"] or "")[:60],
+    items = [{"aweme_id": r["aweme_id"], "description": (r["description"] or "")[:60],
               "hint": (r["full_text"] or "")[:120], "points": None}
              for r in picked]
     doc = {"version": 1, "sec_uid": sec_uid, "size": len(items),

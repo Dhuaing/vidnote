@@ -54,9 +54,17 @@ class Repo:
 
     # ---- 视频元数据 -------------------------------------------------------
     def upsert_videos(self, metas: list[VideoMeta]) -> list[str]:
-        """幂等入库；返回本次新入库的 aweme_id（增量判据）。"""
+        """幂等入库；返回本次新入库的 aweme_id（增量判据）。
+
+        FK 保障（评审 #8）：自动补占位博主行——discover 随后用完整档案覆盖；
+        没有 blogger 行时 videos 的外键会拒绝入库。
+        """
         new_ids: list[str] = []
         now = _now_iso()
+        for sec in {m.sec_uid for m in metas}:
+            self.conn.execute(
+                "INSERT OR IGNORE INTO bloggers (sec_uid, created_at, updated_at) "
+                "VALUES (?, ?, ?)", (sec, now, now))
         for m in metas:
             existed = self.conn.execute(
                 "SELECT 1 FROM videos WHERE aweme_id=?", (m.aweme_id,)
@@ -65,19 +73,19 @@ class Repo:
                 new_ids.append(m.aweme_id)
             self.conn.execute(
                 """
-                INSERT INTO videos (aweme_id, sec_uid, desc, hashtags, create_time, duration,
+                INSERT INTO videos (aweme_id, sec_uid, description, hashtags, create_time, duration,
                                     aweme_type, digg_count, comment_count, share_count,
                                     collect_count, play_count, raw_post, created_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (aweme_id) DO UPDATE SET
-                  sec_uid=excluded.sec_uid, desc=excluded.desc, hashtags=excluded.hashtags,
+                  sec_uid=excluded.sec_uid, description=excluded.description, hashtags=excluded.hashtags,
                   create_time=excluded.create_time, duration=excluded.duration,
                   aweme_type=excluded.aweme_type,
                   digg_count=excluded.digg_count, comment_count=excluded.comment_count,
                   share_count=excluded.share_count, collect_count=excluded.collect_count,
                   play_count=excluded.play_count, raw_post=excluded.raw_post
                 """,
-                (m.aweme_id, m.sec_uid, m.desc, json.dumps(m.hashtags, ensure_ascii=False),
+                (m.aweme_id, m.sec_uid, m.description, json.dumps(m.hashtags, ensure_ascii=False),
                  m.create_time, m.duration, m.aweme_type,
                  m.stats.get("digg_count", 0), m.stats.get("comment_count", 0),
                  m.stats.get("share_count", 0), m.stats.get("collect_count", 0),
@@ -239,6 +247,13 @@ class Repo:
         """
         from dva.nlp.points import locate_quote, verify_quote
 
+        # FK 保障（评审 #8）：博主/视频行缺失时补最小占位行（discover/kb 稍后补全档案）
+        self.conn.execute(
+            "INSERT OR IGNORE INTO bloggers (sec_uid, created_at, updated_at) "
+            "VALUES (?, ?, ?)", (sec_uid, _now_iso(), _now_iso()))
+        self.conn.execute(
+            "INSERT OR IGNORE INTO videos (aweme_id, sec_uid, description) "
+            "VALUES (?, ?, '')", (aweme_id, sec_uid))
         _DIFF = ("入门", "进阶", "高级")
         pts = list(points)[:8]
         if len(points) > 8:
@@ -406,7 +421,7 @@ class Repo:
     def videos_with_summary(self, sec_uid: str, *, limit: int = 50, offset: int = 0) -> list[dict]:
         rows = self.conn.execute(
             """
-            SELECT v.aweme_id, v.desc, v.digg_count, v.aweme_type,
+            SELECT v.aweme_id, v.description, v.digg_count, v.aweme_type,
                    COALESCE(s.status, '') AS summary_status,
                    COALESCE(s.theme, '') AS theme,
                    COALESCE(s.one_liner, '') AS one_liner

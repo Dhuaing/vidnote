@@ -355,7 +355,7 @@ async function loadVideos() {
       <thead><tr><th>#</th><th>标题</th><th>主题</th><th class="num">赞</th><th>摘要</th></tr></thead>
       <tbody>${vids.map((v, i) => `<tr>
         <td class="num">${i + 1}</td>
-        <td class="title-cell"><span class="desc">${esc(v.desc) || "(无标题)"}</span>${v.aweme_type === 68 ? '<span class="tags">图集</span>' : ""}</td>
+        <td class="title-cell"><span class="desc">${esc(v.description) || "(无标题)"}</span>${v.aweme_type === 68 ? '<span class="tags">图集</span>' : ""}</td>
         <td>${v.theme ? `<span class="badge plain">${esc(v.theme)}</span>` : "–"}</td>
         <td class="num">${v.digg_count ?? 0}</td>
         <td>${v.summary_status
