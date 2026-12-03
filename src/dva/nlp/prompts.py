@@ -49,10 +49,12 @@ SYS_REDUCE = """你是账号诊断顾问。基于分批归纳结果与账号统�
 SYS_POINTS = """你是行业干货提取器。输入是一位行业创作者单条视频的转写与画面文字。
 提取其中可直接照做的知识点，输出 JSON {"points": [...]}，每条字段:
 category("A"=设计经验/"B"=问题解法/"C"=个人判断),
+difficulty("入门"=零基础可照做/"进阶"=需要一定实践基础/"高级"=面向有经验的从业者),
 content(≤200字,具体做法;B类用「症状→原因→解法→验证」格式),
 quote(≤30字,从语音全文中**原样照抄**的连续片段,用于定位;找不到合适片段则留空)。
 硬性要求：只收具体干货，空泛正确的废话不收；不编造转写里没有的名词/数字；
 错别字在 content 中用正确术语，但 quote 必须原样照抄（标点可省略）；
+difficulty 按学习者的前置知识要求判定，不按内容长短；
 单条视频通常 1~6 条，确实无干货输出 {"points": []}。"""
 
 USER_POINTS = """标题文案: {desc}
@@ -70,6 +72,7 @@ POINTS_SCHEMA = {
                 "type": "object",
                 "properties": {
                     "category": {"type": "string"},
+                    "difficulty": {"type": "string"},
                     "content": {"type": "string"},
                     "quote": {"type": "string"},
                 },
@@ -87,14 +90,15 @@ SYS_TOC = "你是 JSON 输出引擎：严格输出完整 JSON 对象，禁止空
 TOC_PLAN = """你是知识体系架构师。下面是一位行业创作者 {total} 条视频的清单（编号 V1~V{total}，按点赞排序）。
 这些视频各自独立分享干货，观众看完无法形成系统性认知。请规划一本面向学习者的实战手册目录：
 1. 通读主题分布，归纳 4~6 章（每章可含 3~6 条小节要点），章序体现「基础→进阶」的学习路径
-2. 每章标注权重（最重/重/中/轻）与覆盖的视频编号范围（如 V1~V30；范围可交叠，但合起来覆盖 V1~V{total}）
+2. 每章标注：weight（权重，最重/重/中/轻）、goal（学完本章学习者能做到什么，一句话≤40字）、
+   videos（覆盖的视频编号范围，如 V1~V30；范围可交叠，但合起来覆盖 V1~V{total}）
 3. 给手册起名：准确体现该创作者的行业领域与「实战手册」性质，不要出现「抖音/视频/博主」字样
 4. 只依据清单归纳，禁止编造清单里没有的主题
 
 视频清单（编号 主题：一句话摘要｜标题）：
 {videos}
 
-输出 JSON {{"title": "书名", "chapters": [{{"title": "章名", "weight": "最重|重|中|轻", "points": ["要点"], "videos": "V1~V30"}}]}}"""
+输出 JSON {{"title": "书名", "chapters": [{{"title": "章名", "weight": "最重|重|中|轻", "goal": "学完本章你能……", "points": ["要点"], "videos": "V1~V30"}}]}}"""
 
 TOC_SCHEMA = {
     "type": "object",
@@ -107,6 +111,7 @@ TOC_SCHEMA = {
                 "properties": {
                     "title": {"type": "string"},
                     "weight": {"type": "string"},
+                    "goal": {"type": "string"},
                     "points": {"type": "array", "items": {"type": "string"}},
                     "videos": {"type": "string"},
                 },

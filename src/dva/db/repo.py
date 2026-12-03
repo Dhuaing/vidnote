@@ -239,6 +239,7 @@ class Repo:
         """
         from dva.nlp.points import locate_quote, verify_quote
 
+        _DIFF = ("入门", "进阶", "高级")
         pts = list(points)[:8]
         if len(points) > 8:
             log.warning("aweme %s 条目超上限，截断（%d→8）", aweme_id, len(points))
@@ -247,6 +248,9 @@ class Repo:
             content = str(p.content or "").strip()
             if not content:
                 continue
+            difficulty = (getattr(p, "difficulty", "") or "").strip()
+            if difficulty not in _DIFF:
+                difficulty = "进阶"          # 非法/缺失归中档（渲染分层兜底）
             quote = str(p.quote or "").strip()
             if quote and verify_quote(quote, full_text):
                 status, t = "active", locate_quote(quote, segments or [])
@@ -261,11 +265,11 @@ class Repo:
             self.conn.execute(
                 """
                 INSERT INTO knowledge_points
-                  (sec_uid, aweme_id, chapter, category, content, quote,
+                  (sec_uid, aweme_id, chapter, category, content, quote, difficulty,
                    source_t, source_label, model, status, created_at, updated_at)
-                VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (sec_uid, aweme_id, p.category, content, quote, t, label,
+                (sec_uid, aweme_id, p.category, content, quote, difficulty, t, label,
                  model, status, now, now),
             )
         self.conn.commit()

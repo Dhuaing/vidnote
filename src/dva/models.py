@@ -147,6 +147,7 @@ class PointDraft(BaseModel):
     category: Literal["A", "B", "C"]
     content: str = Field(min_length=1)
     quote: str = ""
+    difficulty: str = ""   # 入门/进阶/高级；落库时白名单归一（非法值归"进阶"）
 
 
 def parse_post_page(entry: dict) -> tuple[list[VideoMeta], bool]:

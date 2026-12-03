@@ -347,6 +347,7 @@ def create_app(cfg=None) -> FastAPI:
                 "quote": p.get("quote") or "", "source_t": p.get("source_t"),
                 "source_label": p.get("source_label") or "",
                 "aweme_id": p.get("aweme_id") or "",
+                "difficulty": p.get("difficulty") or "",
                 "status": p["status"], "chapter": p.get("chapter")}
 
     @app.get("/api/bloggers/{sec_uid}/kb")
@@ -365,6 +366,7 @@ def create_app(cfg=None) -> FastAPI:
                 used |= {p["id"] for p in entries}
                 chapters.append({"title": ch["title"],
                                  "weight": ch.get("weight") or "中",
+                                 "goal": ch.get("goal") or "",
                                  "count": len(entries),
                                  "points": [_point_view(p) for p in entries]})
             unclassified = [_point_view(p) for p in points if p["id"] not in used]

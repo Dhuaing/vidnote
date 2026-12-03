@@ -72,7 +72,7 @@ def test_legacy_database_migrates_without_losing_summaries(tmp_path):
     assert row["one_liner"] == "历史摘要"
     assert row["prompt_version"] == "legacy"
     assert row["input_fingerprint"] == "legacy"
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
     conn.close()
 
 
@@ -114,7 +114,7 @@ def test_schema_migration_is_idempotent_and_rejects_newer_schema(tmp_path):
     first = connect(path)
     first.close()
     second = connect(path)
-    assert second.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert second.execute("PRAGMA user_version").fetchone()[0] == 3
     second.close()
 
     raw = sqlite3.connect(path)

@@ -89,6 +89,7 @@ CREATE TABLE IF NOT EXISTS knowledge_points (
   model TEXT DEFAULT '',
   status TEXT DEFAULT 'active',
   merged_at TEXT,
+  difficulty TEXT,
   created_at TEXT, updated_at TEXT
 );
 
@@ -99,7 +100,7 @@ CREATE INDEX IF NOT EXISTS idx_points_src ON knowledge_points (aweme_id);
 """
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -132,6 +133,16 @@ def _migrate(conn: sqlite3.Connection) -> None:
             if cols and "merged_at" not in cols:
                 conn.execute("ALTER TABLE knowledge_points ADD COLUMN merged_at TEXT")
         conn.execute("PRAGMA user_version=2")
+        conn.commit()
+
+    if version < 3:
+        # v3（v1.1 用户反馈：缺层层递进的进阶路径）：knowledge_points 增补
+        # difficulty（入门/进阶/高级）——章内分层渲染的数据基础。
+        if version >= 1:
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(knowledge_points)")}
+            if cols and "difficulty" not in cols:
+                conn.execute("ALTER TABLE knowledge_points ADD COLUMN difficulty TEXT")
+        conn.execute("PRAGMA user_version=3")
         conn.commit()
 
 

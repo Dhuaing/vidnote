@@ -299,7 +299,7 @@ def _norm_chapter_title(t: str) -> str:
     return re.sub(r"^第[一二三四五六七八九十\d]+章[：:\s]*", "", str(t or "")).strip()
 
 
-def plan_toc(client, rows: list[dict], cache: Path, cache_name: str,
+def plan_toc(client, rows: list[dict], cache: Path, sec_uid: str,
              console=None) -> dict | None:
     """目录规划（T-K2.2/K.4 前置）：视频清单 → {title, chapters}，结果落缓存。
 
@@ -308,7 +308,8 @@ def plan_toc(client, rows: list[dict], cache: Path, cache_name: str,
     """
     from dva.nlp.prompts import SYS_TOC, TOC_PLAN, TOC_SCHEMA
 
-    cf = cache / cache_name
+    cf = cache / f"kb_toc_{sec_uid[:24]}_r{len(rows)}_" \
+        f"{_fingerprint({'plan': TOC_PLAN, 'system': SYS_TOC})[:12]}.json"
     if cf.exists():
         try:
             cached = json.loads(cf.read_text(encoding="utf-8"))
@@ -340,6 +341,7 @@ def plan_toc(client, rows: list[dict], cache: Path, cache_name: str,
     plan = {"title": str(data["title"])[:60],
             "chapters": [{"title": _norm_chapter_title(c.get("title")) or f"第{i}章",
                           "weight": str(c.get("weight") or "中"),
+                          "goal": str(c.get("goal") or ""),
                           "points": [str(p) for p in (c.get("points") or [])[:6]],
                           "videos": str(c.get("videos") or "")}
                          for i, c in enumerate(data["chapters"][:6], 1)]}
@@ -504,12 +506,13 @@ def merge_points(client, repo, sec_uid: str, cfg, batch_size: int = 100,
             repo.conn.execute(
                 """
                 INSERT INTO knowledge_points
-                  (sec_uid, aweme_id, chapter, category, content, quote,
+                  (sec_uid, aweme_id, chapter, category, content, quote, difficulty,
                    source_t, source_label, model, status, merged_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active', ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active', ?, ?, ?)
                 """,
                 (sec_uid, members[0]["aweme_id"], chapter_db, category, content,
                  str(g.get("quote") or members[0].get("quote") or ""),
+                 members[0].get("difficulty") or "进阶",
                  ",".join(dict.fromkeys(m["source_label"] for m in members)),
                  client.cfg.llm_model, now, now, now))
             stats["merged"] += len(ids)
@@ -539,18 +542,33 @@ def render_manual(points: list[dict], plan: dict | None, title: str = "") -> str
     title = title or (plan or {}).get("title") or FALLBACK_TITLE
     lines = [f"# 《{title}》", ""]
     used: set[int] = set()
-    chapters = [(c["title"], c.get("weight") or "中")
+    chapters = [(c["title"], c.get("weight") or "中", c.get("goal") or "")
                 for c in (plan or {}).get("chapters", [])]
-    for idx, (ctitle, weight) in enumerate(chapters, 1):
+    # 难度分层（v1.1 用户反馈：缺层层递进感）：入门 → 核心 → 精进；未标注归核心
+    TIERS = [("入门", "入门"), ("进阶", "核心"), ("高级", "精进")]
+    tier_of = {"入门": 0, "进阶": 1, "高级": 2}
+
+    def _tier(p):
+        return tier_of.get((p.get("difficulty") or "").strip(), 1)
+
+    for idx, (ctitle, weight, goal) in enumerate(chapters, 1):
         entries = sorted(
             (p for p in points if p.get("chapter") == ctitle),
-            key=lambda p: (_CAT_ORDER.get(p["category"], 9), _label_key(p)))
+            key=lambda p: (_tier(p), _CAT_ORDER.get(p["category"], 9), _label_key(p)))
         if not entries:
             continue
         used |= {p["id"] for p in entries}
         num = "一二三四五六七八"[idx - 1] if idx <= 8 else str(idx)
         lines += [f"## 第{num}章 {ctitle}【{weight}】", ""]
-        lines += [_line(p) for p in entries] + [""]
+        if goal:
+            lines += [f"> 本章目标：{goal}", ""]
+        for tidx, (label, _) in enumerate(TIERS):
+            tier_entries = [p for p in entries if _tier(p) == tidx]
+            if not tier_entries:
+                continue
+            if len(entries) > 2:   # 条目少时不分层，避免碎
+                lines += [f"**{label}**", ""]
+            lines += [_line(p) for p in tier_entries] + [""]
     rest = [p for p in points if p["id"] not in used]
     if rest:
         if chapters:  # 有目录但条目没归进任何章 → 显式未归类节（目录质量信号）
@@ -592,8 +610,7 @@ def build_kb_manual(cfg, sec_uid: str, console=None) -> Path:
     cache = cfg.paths.cache / "learn"
     cache.mkdir(parents=True, exist_ok=True)
 
-    plan = plan_toc(client, rows, cache, f"kb_toc_{sec_uid[:24]}_r{len(rows)}.json",
-                    console)
+    plan = plan_toc(client, rows, cache, sec_uid, console)
     _assign_chapters(repo, sec_uid, plan, rows)
     merge_points(client, repo, sec_uid, cfg, console=console)
     points = repo.points_for(sec_uid)                            # 仅 active

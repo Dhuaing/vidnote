@@ -503,8 +503,12 @@ const kbApp = Vue.createApp({
           <h2 style="font-size:.9375rem;margin:.25rem 0 .5rem">
             {{ sec.title }} <span v-if="sec.weight" style="color:var(--text-3);font-size:.75rem">【{{ sec.weight }}】</span>
           </h2>
+          <div v-if="sec.goal" style="font-size:.8125rem;color:var(--text-2);border-left:3px solid var(--accent);padding:.25rem 0 .25rem .6rem;margin-bottom:.6rem">
+            本章目标：{{ sec.goal }}
+          </div>
           <div class="kb-entry" v-for="p in sec.points" :key="p.id">
             <span class="badge" :class="catCls(p.category)">{{ catName(p.category) }}</span>
+            <span class="badge plain" v-if="p.difficulty" style="margin-left:.3rem">{{ p.difficulty }}</span>
             <span style="margin-left:.4rem">{{ p.content }}</span>
             <div class="src">
               <span>{{ p.source_label }}</span>
