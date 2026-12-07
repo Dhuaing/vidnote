@@ -19,6 +19,10 @@ import os
 import tempfile
 import time
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from dva.db.ports import LearningRepository
 
 log = logging.getLogger("dva.learn")
 
@@ -378,7 +382,7 @@ def _parse_vrange(spec: str, label_to_aid: dict[str, str]) -> list[str]:
     return out
 
 
-def _assign_chapters(repo, sec_uid: str, plan: dict | None,
+def _assign_chapters(repo: LearningRepository, sec_uid: str, plan: dict | None,
                      rows: list[dict]) -> None:
     """目录 → 条目回填（K.4）：chapters[].videos 区间解析为 aweme_id → UPDATE chapter。
 
@@ -393,23 +397,14 @@ def _assign_chapters(repo, sec_uid: str, plan: dict | None,
         aids = _parse_vrange(ch.get("videos", ""), label_to_aid)
         if aids:
             covered += aids
-            qmarks = ",".join("?" for _ in aids)
-            repo.conn.execute(
-                f"UPDATE knowledge_points SET chapter=? "
-                f"WHERE sec_uid=? AND aweme_id IN ({qmarks})",
-                (ch["title"], sec_uid, *aids))
+            repo.set_chapter_for_videos(sec_uid, aids, ch["title"])
     # 未覆盖的条目显式标记（与"目录规划后新增的条目"区分开）
     if covered:
-        qmarks = ",".join("?" for _ in covered)
-        repo.conn.execute(
-            f"UPDATE knowledge_points SET chapter='未归类' "
-            f"WHERE sec_uid=? AND status IN ('active','unverified') "
-            f"AND aweme_id NOT IN ({qmarks})",
-            (sec_uid, *covered))
-    repo.conn.commit()
+        repo.mark_unclassified(sec_uid, covered)
+    repo.commit()
 
 
-def merge_points(client, repo, sec_uid: str, cfg, batch_size: int = 100,
+def merge_points(client, repo: LearningRepository, sec_uid: str, cfg, batch_size: int = 100,
                  console=None) -> dict:
     """条目归并（K.3）：active 条目按 chapter 分组分批 → LLM 合并实质相同条目。
 
@@ -421,8 +416,6 @@ def merge_points(client, repo, sec_uid: str, cfg, batch_size: int = 100,
     返回 {"batches", "merged", "new", "failed_batches"}。
     """
     from dva.nlp.prompts import MERGE_POINTS, MERGE_SCHEMA
-    from dva.db.repo import _now_iso
-
     console = console or _quiet()
     cache = cfg.paths.cache / "learn"
     cache.mkdir(parents=True, exist_ok=True)
@@ -496,28 +489,22 @@ def merge_points(client, repo, sec_uid: str, cfg, batch_size: int = 100,
                 category = members[0]["category"]
             if not content:
                 continue
-            now = _now_iso()
             chapter_db = chapter or None   # 分组键的 "" 归一化为 NULL（数据卫生）
-            marks = ",".join("?" for _ in ids)
-            repo.conn.execute(
-                f"UPDATE knowledge_points SET status='merged', merged_at=?, "
-                f"updated_at=? WHERE id IN ({marks}) AND status='active'",
-                (now, now, *ids))
-            repo.conn.execute(
-                """
-                INSERT INTO knowledge_points
-                  (sec_uid, aweme_id, chapter, category, content, quote, difficulty,
-                   source_t, source_label, model, status, merged_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active', ?, ?, ?)
-                """,
-                (sec_uid, members[0]["aweme_id"], chapter_db, category, content,
-                 str(g.get("quote") or members[0].get("quote") or ""),
-                 members[0].get("difficulty") or "进阶",
-                 ",".join(dict.fromkeys(m["source_label"] for m in members)),
-                 client.cfg.llm_model, now, now, now))
+            repo.merge_point_group(
+                sec_uid,
+                ids,
+                anchor_aweme_id=members[0]["aweme_id"],
+                chapter=chapter_db,
+                category=category,
+                content=content,
+                quote=str(g.get("quote") or members[0].get("quote") or ""),
+                difficulty=members[0].get("difficulty") or "进阶",
+                source_label=",".join(dict.fromkeys(m["source_label"] for m in members)),
+                model=client.cfg.llm_model,
+            )
             stats["merged"] += len(ids)
             stats["new"] += 1
-        repo.conn.commit()
+        repo.commit()
     if stats["merged"]:
         console.print(f"归并 ✓：{stats['merged']} 条并入 {stats['new']} 条合并条目")
     return stats
@@ -828,20 +815,9 @@ def _max_source(md: str) -> int:
     return max((int(m) for m in re.findall(r"[（(]V(\d+)", md)), default=0)
 
 
-def _load_rows(repo, sec_uid: str) -> list[dict]:
+def _load_rows(repo: LearningRepository, sec_uid: str) -> list[dict]:
     """有转写且有摘要的视频，按赞排序（赞高≈信息密度高的排在批次前面）。"""
-    rows = repo.conn.execute(
-        """
-        SELECT v.aweme_id, v.description, v.hashtags, v.digg_count, s.theme, t.full_text
-        FROM videos v
-        JOIN summaries s ON s.aweme_id = v.aweme_id
-        JOIN transcripts t ON t.aweme_id = v.aweme_id
-        WHERE v.sec_uid = ? AND t.full_text != '' AND s.status = 'structured'
-        ORDER BY v.digg_count DESC, v.aweme_id ASC
-        """,
-        (sec_uid,),
-    ).fetchall()
-    return [dict(r) for r in rows]
+    return repo.learn_source_rows(sec_uid)
 
 
 def _open_repo(db_path):

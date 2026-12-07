@@ -326,6 +326,76 @@ class Repo:
             raise ValueError(f"条目不存在: id={point_id}")
         self.conn.commit()
 
+    # ---- 知识域端口方法（T0.3：SQL 只住在这里，domain 层不见 conn）--------
+
+    def commit(self) -> None:
+        """显式提交——domain 层批量写后的唯一事务边界入口。"""
+        self.conn.commit()
+
+    def learn_source_rows(self, sec_uid: str) -> list[dict]:
+        """有转写且有摘要的视频行（按赞排序），供目录规划与提取调度使用。"""
+        rows = self.conn.execute(
+            """
+            SELECT v.aweme_id, v.description, v.hashtags, v.digg_count, s.theme, t.full_text
+            FROM videos v
+            JOIN summaries s ON s.aweme_id = v.aweme_id
+            JOIN transcripts t ON t.aweme_id = v.aweme_id
+            WHERE v.sec_uid = ? AND t.full_text != '' AND s.status = 'structured'
+            ORDER BY v.digg_count DESC, v.aweme_id ASC
+            """,
+            (sec_uid,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def set_chapter_for_videos(self, sec_uid: str, aweme_ids: list[str],
+                               chapter: str | None) -> int:
+        """目录回填（K.4 存储侧）：把一组视频的条目 chapter 置为指定章名。"""
+        if not aweme_ids:
+            return 0
+        marks = ",".join("?" for _ in aweme_ids)
+        cur = self.conn.execute(
+            f"UPDATE knowledge_points SET chapter=?, updated_at=? "
+            f"WHERE sec_uid=? AND aweme_id IN ({marks})",
+            (chapter, _now_iso(), sec_uid, *aweme_ids))
+        return cur.rowcount
+
+    def mark_unclassified(self, sec_uid: str, covered: list[str]) -> int:
+        """未被任何章覆盖的条目显式标记'未归类'（与目录规划后新增的未回填条目区分）。"""
+        if not covered:
+            return 0
+        marks = ",".join("?" for _ in covered)
+        cur = self.conn.execute(
+            f"UPDATE knowledge_points SET chapter='未归类', updated_at=? "
+            f"WHERE sec_uid=? AND status IN ('active','unverified') "
+            f"AND aweme_id NOT IN ({marks})",
+            (_now_iso(), sec_uid, *covered))
+        return cur.rowcount
+
+    def merge_point_group(self, sec_uid: str, member_ids: list[int], *,
+                          anchor_aweme_id: str, chapter: str | None,
+                          category: str, content: str, quote: str,
+                          difficulty: str | None, source_label: str,
+                          model: str) -> None:
+        """归并事务（K.3 存储侧）：组员标 merged + 合并条目落库，单事务原子。
+
+        merged_at 兼做归并幂等标记（44d0ecb）；组员必须 active（守卫在 WHERE）。
+        """
+        now = _now_iso()
+        marks = ",".join("?" for _ in member_ids)
+        self.conn.execute(
+            f"UPDATE knowledge_points SET status='merged', merged_at=?, updated_at=? "
+            f"WHERE id IN ({marks}) AND status='active'",
+            (now, now, *member_ids))
+        self.conn.execute(
+            """
+            INSERT INTO knowledge_points
+              (sec_uid, aweme_id, chapter, category, content, quote, difficulty,
+               source_t, source_label, model, status, merged_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'active', ?, ?, ?)
+            """,
+            (sec_uid, anchor_aweme_id, chapter, category, content, quote,
+             difficulty or "进阶", source_label, model, now, now, now))
+
     def purge_points(self, sec_uid: str, aweme_id: str | None = None) -> int:
         """物理删除——重新提取入口，仅显式触发（B10：条目只增不自动删）。"""
         if aweme_id:

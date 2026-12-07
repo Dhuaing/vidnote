@@ -123,6 +123,72 @@ def test_parse_vrange_variants():
     assert _parse_vrange("", label) == []
 
 
+def test_learning_slice_uses_repository_port_without_sqlite(tmp_path):
+    """Source loading, chapter assignment and merge orchestration need no DB connection."""
+    from dva.nlp.learn import _assign_chapters, _load_rows, merge_points
+
+    class PortOnlyRepo:
+        def __init__(self):
+            self.rows = [
+                {"aweme_id": "a1", "description": "one"},
+                {"aweme_id": "a2", "description": "two"},
+            ]
+            self.points = [
+                {"id": 1, "aweme_id": "a1", "chapter": "章一", "category": "B",
+                 "source_label": "V1", "content": "经验一", "quote": "原句一",
+                 "difficulty": "入门", "status": "active", "merged_at": None},
+                {"id": 2, "aweme_id": "a2", "chapter": "章一", "category": "B",
+                 "source_label": "V2", "content": "经验二", "quote": "原句二",
+                 "difficulty": "入门", "status": "active", "merged_at": None},
+            ]
+            self.commits = 0
+
+        def learn_source_rows(self, sec_uid):
+            return self.rows
+
+        def set_chapter_for_videos(self, sec_uid, aweme_ids, chapter):
+            for point in self.points:
+                if point["aweme_id"] in aweme_ids:
+                    point["chapter"] = chapter
+            return len(aweme_ids)
+
+        def mark_unclassified(self, sec_uid, covered):
+            return 0
+
+        def commit(self):
+            self.commits += 1
+
+        def points_for(self, sec_uid, status="active"):
+            return [p.copy() for p in self.points if p["status"] == status]
+
+        def merge_point_group(self, sec_uid, member_ids, **fields):
+            for point in self.points:
+                if point["id"] in member_ids:
+                    point["status"] = "merged"
+                    point["merged_at"] = "merged"
+            self.points.append({"id": 3, **fields, "status": "active", "merged_at": "merged"})
+
+    class FakeClient:
+        cfg = type("C", (), {"llm_model": "m", "llm_base_url": "u"})()
+        mode = "json_object"
+
+        def chat_structured(self, *args, **kwargs):
+            return {"groups": [{"ids": [1, 2], "content": "合并经验", "category": "B"}]}, "json_object"
+
+    repo = PortOnlyRepo()
+    assert not hasattr(repo, "conn")
+    assert _load_rows(repo, "sec") == repo.rows
+    plan = {"chapters": [{"title": "章一", "videos": "V1~V2"}]}
+    _assign_chapters(repo, "sec", plan, repo.rows)
+    assert repo.commits == 1
+
+    cfg = load_config(root=tmp_path)
+    stats = merge_points(FakeClient(), repo, "sec", cfg, console=_silent())
+    assert stats["new"] == 1 and stats["merged"] == 2
+    assert repo.commits == 2
+    assert next(p for p in repo.points if p["id"] == 3)["source_label"] == "V1,V2"
+
+
 def test_load_toc_plan_normalizes_chapter_titles(tmp_path):
     """回归：API 侧读取缓存必须与 plan_toc 同规则归一化章名——否则 /kb 章节计数
     与 DB chapter（归一化值）对不上，全部显示 0（T-K3.2 走查实测）。"""

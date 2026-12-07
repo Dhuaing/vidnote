@@ -59,6 +59,7 @@ PyYAML==6.0.3
 rapidocr==3.10.0
 requests==2.34.2
 rich==15.0.0
+SQLAlchemy==2.0.59
 scipy==1.18.1
 shapely==2.2.0
 shellingham==1.5.4
