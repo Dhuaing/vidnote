@@ -1,0 +1,52 @@
+"""Private single-video analysis using injected media and storage adapters."""
+from __future__ import annotations
+
+from dataclasses import asdict
+
+from dva.application.jobs import RetryableJobError
+from dva.domain.knowledge import extract_points_for_video, render_manual
+from dva.domain.provenance import triage_points
+from dva.models import OcrFrame, Transcript
+
+
+class UploadPipeline:
+    def __init__(self, artifacts, extractor, llm_factory, *, model: str):
+        self.artifacts, self.extractor = artifacts, extractor
+        self.llm_factory, self.model = llm_factory, model
+
+    def stages(self):
+        return [("extract", self.extract), ("knowledge", self.knowledge)]
+
+    def extract(self, ctx):
+        if self.artifacts.has_extraction(ctx.job):
+            return
+        media = self.artifacts.media(ctx.job)
+        raw = self.extractor(ctx.job, media, ctx)
+        transcript = Transcript(aweme_id=ctx.job["id"], source="asr",
+                                full_text=raw["full_text"], segments=raw["segments"])
+        ocr = [OcrFrame.model_validate(o) for o in raw["ocr"]]
+        ctx.check_cancelled()
+        self.artifacts.save_extraction(ctx.job, {
+            "full_text": transcript.full_text, "segments": [s.model_dump() for s in transcript.segments],
+            "ocr": [o.model_dump() for o in ocr],
+        })
+
+    def knowledge(self, ctx):
+        if self.artifacts.has_knowledge(ctx.job):
+            return
+        data = self.artifacts.extraction(ctx.job)
+        status, points, _ = extract_points_for_video(
+            self.llm_factory(), {"aweme_id": ctx.job["id"], "description": "", "hashtags": []},
+            data["full_text"], [OcrFrame.model_validate(o) for o in data["ocr"]],
+            sec_uid=ctx.job["id"], model_identity={"model": self.model},
+        )
+        if status == "degraded":
+            raise RetryableJobError("invalid structured output")
+        if status == "refused":
+            raise ValueError("model refused content")
+        verified = triage_points(points, data["full_text"], data["segments"], aweme_id=ctx.job["id"])
+        rendered = [{**asdict(p), "id": str(i), "source_label": "V1"}
+                    for i, p in enumerate(verified) if p.status == "active"]
+        markdown = render_manual(rendered, None)
+        ctx.check_cancelled()
+        self.artifacts.save_knowledge(ctx.job, verified, markdown=markdown, model=self.model)

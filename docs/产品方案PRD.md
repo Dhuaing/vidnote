@@ -71,18 +71,21 @@ sessions(id, user_id, token_hash, expires_at, revoked_at)
 workspaces(id, owner_user_id, name, created_at)
 analysis_jobs(id, workspace_id, created_by, source_type, status, stage,
              progress, quota_reserved, attempts, lease_until, error_code, timestamps)
-bloggers(id, workspace_id, source_key, display_name, ...)
-videos(id, workspace_id, blogger_id, source_key, metadata, ...)
-transcripts(id, workspace_id, video_id, text, segments, ...)
+bloggers(id, workspace_id, source_key, display_name, metadata, ...)
+videos(id, workspace_id, blogger_id, source_key, source_label, metadata, ...)
+transcripts(id, workspace_id, video_id, source, text, segments, ...)
+ocr_frames(id, workspace_id, video_id, frames, ...)
 knowledge_points(id, workspace_id, video_id, category, content, quote,
                  source_t, difficulty, chapter, status, merged_into, model, timestamps)
-usage_ledger(id, workspace_id, job_id, provider, model, input_tokens,
-             cached_tokens, output_tokens, amount, status, created_at)
+knowledge_point_sources(workspace_id, point_id, video_id, source_label, source_t, quote)
+usage_ledger(id, workspace_id, job_id, request_key, usage_kind, provider, model,
+             input_tokens, cached_tokens, output_tokens, amount, state, created_at)
+media_objects(id, workspace_id, job_id, object_key, media_type, size_bytes, expires_at, deleted_at)
 ```
 
-约束：业务实体带 `workspace_id`；查询必须由服务端认证身份限定 workspace。所有唯一键均包含 workspace/owner 范围。模型密钥不属于上述业务表；托管 Key 注入 Secret Manager，自部署 Key 注入本地进程 secret。
+约束：业务实体带 `workspace_id`；视频、转写、OCR、知识点、来源关联、usage 和 media 外键携带 workspace 复合键，阻止跨租户引用；job 创建者必须匹配 workspace owner。用户邮箱以 `lower(email)` 唯一索引避免大小写重复。所有用户查询仍由服务端认证身份限定 workspace。模型密钥不属于上述业务表；托管 Key 注入 Secret Manager，自部署 Key 注入本地进程 secret。
 
-**去重与隔离**：公开来源可全局复用确定性转写/OCR以控制重复成本，但不得暴露其他用户是否处理过该来源；LLM 提取、归并、目录和用户可见结果按 workspace 独立。私有上传文件、文件 hash、转写和 OCR 永不跨用户去重或共享。
+**去重与隔离**：仅审核通过的公开 connector 可全局复用确定性转写/OCR；不存提交者/任务/博主身份，不向用户暴露缓存命中，公开缓存最多保留 30 天。用户删除会立即清除 workspace 关联与专属结果，共享公共派生 cache 按 TTL 过期。LLM 提取、归并、目录和结果按 workspace 隔离。私有上传文件、hash、转写和 OCR 永不跨 workspace 去重或共享。进度不公开阶段耗时，成功结果按媒体分钟设置发布下限以降低缓存时序侧信道。
 
 ## 6. 账号、额度与隐私
 

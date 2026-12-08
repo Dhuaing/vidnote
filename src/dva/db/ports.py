@@ -6,6 +6,7 @@ Adapters may implement them with the legacy SQLite Repo or another database.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any, Protocol
 
 
@@ -25,7 +26,7 @@ class LearningRepository(Protocol):
     def merge_point_group(
         self,
         sec_uid: str,
-        member_ids: list[int],
+        member_ids: Sequence[int | str],
         *,
         anchor_aweme_id: str,
         chapter: str | None,

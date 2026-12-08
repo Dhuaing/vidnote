@@ -341,38 +341,18 @@ def create_app(cfg=None) -> FastAPI:
 
     # ---- 知识库端点（实现文档 K.5，T-K3.1）---------------------------------
 
-    def _point_view(p: dict) -> dict:
-        """条目 → API 视图（UI 卡片所需最小字段集）。"""
-        return {"id": p["id"], "category": p["category"], "content": p["content"],
-                "quote": p.get("quote") or "", "source_t": p.get("source_t"),
-                "source_label": p.get("source_label") or "",
-                "aweme_id": p.get("aweme_id") or "",
-                "difficulty": p.get("difficulty") or "",
-                "status": p["status"], "chapter": p.get("chapter")}
-
     @app.get("/api/bloggers/{sec_uid}/kb")
     def blogger_kb(sec_uid: str):
         from dva.db.repo import open_repo
-        from dva.nlp.learn import FALLBACK_TITLE, load_toc_plan
+        from dva.domain.knowledge import build_kb_view
+        from dva.nlp.learn import load_toc_plan
 
         cfg = _cfg()
         conn, repo = open_repo(cfg.paths.db)
         try:
             points = repo.points_for(sec_uid)          # 仅 active（K.1 渲染约定）
             plan = load_toc_plan(cfg, sec_uid)
-            chapters, used = [], set()
-            for ch in (plan or {}).get("chapters", []):
-                entries = [p for p in points if p.get("chapter") == ch["title"]]
-                used |= {p["id"] for p in entries}
-                chapters.append({"title": ch["title"],
-                                 "weight": ch.get("weight") or "中",
-                                 "goal": ch.get("goal") or "",
-                                 "count": len(entries),
-                                 "points": [_point_view(p) for p in entries]})
-            unclassified = [_point_view(p) for p in points if p["id"] not in used]
-            return {"title": (plan or {}).get("title") or FALLBACK_TITLE,
-                    "chapters": chapters, "unclassified": unclassified,
-                    "plan_found": plan is not None}
+            return build_kb_view(points, plan)
         finally:
             conn.close()
 

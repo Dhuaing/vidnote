@@ -23,6 +23,10 @@ dva run "博主主页/sec_uid"
 
 CLI 是薄壳，核心逻辑在 `src/dva/` 各模块，可直接 import 作库用。
 
+托管改造已加入 PostgreSQL repository、SQLite 导入工具和独立 Worker（`python -m dva.worker`），
+支持租约、重试、取消与单视频后台分析。Worker 的安装、私有媒体输入契约和验收记录见
+[数据库与任务执行验收](docs/数据库与任务执行验收.md)。网页上传入口与 Compose 仍在开发中，当前 Web UI 使用本地 SQLite/线程任务路径。
+
 ## 安装
 
 ```powershell

@@ -204,6 +204,18 @@ class Repo:
             "SELECT status FROM summaries WHERE aweme_id=?", (aweme_id,)).fetchone()
         return row["status"] if row else None
 
+    def summaries_for(self, sec_uid: str) -> dict[str, dict]:
+        """按博主批量读取摘要行（纯只读查询，供迁移等读取使用）。"""
+        rows = self.conn.execute(
+            """
+            SELECT s.* FROM summaries s
+            JOIN videos v ON v.aweme_id = s.aweme_id
+            WHERE v.sec_uid = ?
+            """,
+            (sec_uid,),
+        ).fetchall()
+        return {str(r["aweme_id"]): dict(r) for r in rows}
+
     def summary_is_current(self, aweme_id: str, *, model: str,
                            prompt_version: str, input_fingerprint: str,
                            schema_version: int = 1) -> bool:
@@ -241,11 +253,9 @@ class Repo:
                    model: str) -> tuple[int, int]:
         """批量落库，返回 (active 数, unverified 数)。
 
-        quote 分诊：归一化后命中转写 → active 并回填 source_t；非空但未命中 →
-        unverified（保留人工核查，绝不删除）；空 quote → active 视频级条目
-        （PointDraft 约定）。单视频条目截断 ≤8（B3），超出丢弃并告警。
+        quote 分诊与截断委托 ``dva.domain.provenance.triage_points``。
         """
-        from dva.nlp.points import locate_quote, verify_quote
+        from dva.domain.provenance import triage_points
 
         # FK 保障（评审 #8）：博主/视频行缺失时补最小占位行（discover/kb 稍后补全档案）
         self.conn.execute(
@@ -253,29 +263,14 @@ class Repo:
             "VALUES (?, ?, ?)", (sec_uid, _now_iso(), _now_iso()))
         self.conn.execute(
             "INSERT OR IGNORE INTO videos (aweme_id, sec_uid, description) "
-            "VALUES (?, ?, '')", (aweme_id, sec_uid))
-        _DIFF = ("入门", "进阶", "高级")
-        pts = list(points)[:8]
-        if len(points) > 8:
-            log.warning("aweme %s 条目超上限，截断（%d→8）", aweme_id, len(points))
+            "VALUES (?, ?, ?)", (aweme_id, sec_uid, ""))
+        triaged = triage_points(points, full_text, segments, aweme_id=aweme_id)
         n_active = n_unverified = 0
-        for p in pts:
-            content = str(p.content or "").strip()
-            if not content:
-                continue
-            difficulty = (getattr(p, "difficulty", "") or "").strip()
-            if difficulty not in _DIFF:
-                difficulty = "进阶"          # 非法/缺失归中档（渲染分层兜底）
-            quote = str(p.quote or "").strip()
-            if quote and verify_quote(quote, full_text):
-                status, t = "active", locate_quote(quote, segments or [])
+        for p in triaged:
+            if p.status == "active":
                 n_active += 1
-            elif quote:
-                status, t = "unverified", None
-                n_unverified += 1
             else:
-                status, t = "active", None
-                n_active += 1
+                n_unverified += 1
             now = _now_iso()
             self.conn.execute(
                 """
@@ -284,8 +279,8 @@ class Repo:
                    source_t, source_label, model, status, created_at, updated_at)
                 VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (sec_uid, aweme_id, p.category, content, quote, difficulty, t, label,
-                 model, status, now, now),
+                (sec_uid, aweme_id, p.category, p.content, p.quote, p.difficulty,
+                 p.source_t, label, model, p.status, now, now),
             )
         self.conn.commit()
         return n_active, n_unverified

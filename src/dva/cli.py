@@ -489,6 +489,39 @@ def eval_golden_cmd(
         raise typer.Exit(1)
 
 
+@app.command("migrate-pg")
+def migrate_pg(
+    pg_url: str = typer.Option(..., "--pg-url", help="目标 PostgreSQL 连接串"),
+    email: str = typer.Option(..., "--email", help="导入归属的用户邮箱"),
+    workspace: str = typer.Option("默认工作区", "--workspace", help="目标 workspace 名称"),
+    sqlite_path: Path | None = typer.Option(None, "--sqlite", help="源 SQLite 路径（默认 data/dva.db）"),
+    backup_path: Path | None = typer.Option(None, "--backup", help="迁移前先做只读备份的目标路径"),
+) -> None:
+    """只读读取本地 SQLite 并幂等导入 PostgreSQL 单用户 workspace（T1.4）。"""
+    from dva.adapters.db import make_postgres_engine, migrate_sqlite_to_postgres
+    from dva.config import load_config
+
+    cfg = load_config()
+    src = sqlite_path or cfg.paths.db
+    engine = make_postgres_engine(pg_url)
+    try:
+        report = migrate_sqlite_to_postgres(
+            src,
+            engine,
+            owner_email=email,
+            workspace_name=workspace,
+            backup_path=backup_path,
+        )
+    finally:
+        engine.dispose()
+    console.print(
+        f"[green]✓ 迁移完成[/green] workspace={report.workspace_id} "
+        f"bloggers={report.bloggers} videos={report.videos} "
+        f"transcripts={report.transcripts} ocr={report.ocr_frames} "
+        f"points={report.knowledge_points} sources={report.knowledge_point_sources}"
+    )
+
+
 def _rows_table(rows: list[tuple[bool, str, str]], cfg) -> Table:
     table = Table(title=f"dva doctor · root={cfg.paths.root}")
     table.add_column("结果", justify="center")

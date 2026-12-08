@@ -1,8 +1,7 @@
-"""SQLAlchemy Core foundation for the hosted/self-hosted workspace model.
+"""Synchronous SQLAlchemy Core PostgreSQL schema and repository primitives.
 
-This module is intentionally separate from the legacy ``sqlite3`` Repo. New
-workspace-scoped persistence should enter through these Core tables/repositories;
-existing local workflows remain on their current adapter during migration.
+The legacy local workflow remains on ``dva.db.repo`` (sqlite3). This module is
+the hosted PostgreSQL adapter and is deliberately not imported by domain code.
 """
 
 from __future__ import annotations
@@ -12,17 +11,27 @@ from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
     Column,
     DateTime,
     ForeignKey,
-    JSON,
+    ForeignKeyConstraint,
+    Float,
+    Index,
+    Integer,
+    LargeBinary,
     MetaData,
+    PrimaryKeyConstraint,
     String,
     Table,
+    Text,
     UniqueConstraint,
     Uuid,
     create_engine,
+    func,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.engine import Engine, URL
 from sqlalchemy.sql import select
 
@@ -32,12 +41,28 @@ users = Table(
     "users",
     metadata,
     Column("id", Uuid(as_uuid=False), primary_key=True),
-    Column("email", String(320), nullable=False, unique=True),
+    Column("email", String(320), nullable=False),
     Column("password_hash", String(255), nullable=False),
-    Column("status", String(32), nullable=False, default="active"),
+    Column("status", String(32), nullable=False, server_default="active"),
+    Column("email_verified_at", DateTime(timezone=True)),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("deleted_at", DateTime(timezone=True)),
+    CheckConstraint("status IN ('active', 'disabled', 'pending_deletion')", name="ck_users_status"),
 )
+Index("uq_users_email_lower", func.lower(users.c.email), unique=True)
+
+sessions = Table(
+    "sessions",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("user_id", Uuid(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("token_hash", LargeBinary(32), nullable=False, unique=True),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("revoked_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+Index("idx_sessions_user", sessions.c.user_id)
+Index("idx_sessions_expiry", sessions.c.expires_at)
 
 workspaces = Table(
     "workspaces",
@@ -46,23 +71,255 @@ workspaces = Table(
     Column("owner_user_id", Uuid(as_uuid=False), ForeignKey("users.id"), nullable=False),
     Column("name", String(160), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
+    UniqueConstraint("id", "owner_user_id", name="uq_workspaces_id_owner"),
 )
+Index("idx_workspaces_owner", workspaces.c.owner_user_id)
 
 bloggers = Table(
     "bloggers",
     metadata,
     Column("id", Uuid(as_uuid=False), primary_key=True),
-    Column("workspace_id", Uuid(as_uuid=False), ForeignKey("workspaces.id"), nullable=False),
+    Column("workspace_id", Uuid(as_uuid=False), ForeignKey("workspaces.id", ondelete="CASCADE"), nullable=False),
     Column("source_key", String(512), nullable=False),
     Column("display_name", String(512), nullable=False),
-    Column("source_metadata", JSON, nullable=False, default=dict),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
     Column("created_at", DateTime(timezone=True), nullable=False),
     UniqueConstraint("workspace_id", "source_key", name="uq_bloggers_workspace_source"),
+    UniqueConstraint("workspace_id", "id", name="uq_bloggers_workspace_id"),
+)
+Index("idx_bloggers_workspace", bloggers.c.workspace_id)
+
+analysis_jobs = Table(
+    "analysis_jobs",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("workspace_id", Uuid(as_uuid=False), nullable=False),
+    Column("created_by", Uuid(as_uuid=False), nullable=False),
+    Column("source_type", String(32), nullable=False),
+    Column("status", String(24), nullable=False, server_default="queued"),
+    Column("stage", String(40), nullable=False, server_default="queued"),
+    Column("progress", JSONB, nullable=False, server_default="{}"),
+    Column("idempotency_key", String(160), nullable=False),
+    Column("quota_reserved", BigInteger, nullable=False, server_default="0"),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("lease_until", DateTime(timezone=True)),
+    Column("heartbeat_at", DateTime(timezone=True)),
+    Column("error_code", String(80)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "created_by"],
+        ["workspaces.id", "workspaces.owner_user_id"],
+        name="fk_jobs_workspace_owner",
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint("workspace_id", "idempotency_key", name="uq_jobs_workspace_idempotency"),
+    UniqueConstraint("workspace_id", "id", name="uq_jobs_workspace_id"),
+    CheckConstraint(
+        "status IN ('queued', 'running', 'retrying', 'succeeded', 'failed', 'cancelled')",
+        name="ck_jobs_status",
+    ),
+    CheckConstraint("attempts >= 0 AND quota_reserved >= 0", name="ck_jobs_nonnegative"),
+)
+Index("idx_jobs_claim", analysis_jobs.c.status, analysis_jobs.c.lease_until, analysis_jobs.c.created_at)
+Index("idx_jobs_workspace", analysis_jobs.c.workspace_id, analysis_jobs.c.created_at.desc())
+Index(
+    "uq_jobs_one_active_per_owner",
+    analysis_jobs.c.created_by,
+    unique=True,
+    postgresql_where=analysis_jobs.c.status.in_(("queued", "running", "retrying")),
+)
+
+videos = Table(
+    "videos",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("workspace_id", Uuid(as_uuid=False), nullable=False),
+    Column("blogger_id", Uuid(as_uuid=False), nullable=False),
+    Column("source_key", String(512), nullable=False),
+    Column("source_label", String(32), nullable=False),
+    Column("metadata", JSONB, nullable=False, server_default="{}"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "blogger_id"],
+        ["bloggers.workspace_id", "bloggers.id"],
+        name="fk_videos_workspace_blogger",
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint("workspace_id", "source_key", name="uq_videos_workspace_source"),
+    UniqueConstraint("workspace_id", "blogger_id", "source_label", name="uq_videos_blogger_label"),
+    UniqueConstraint("workspace_id", "id", name="uq_videos_workspace_id"),
+)
+Index("idx_videos_workspace_blogger", videos.c.workspace_id, videos.c.blogger_id)
+
+transcripts = Table(
+    "transcripts",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("workspace_id", Uuid(as_uuid=False), nullable=False),
+    Column("video_id", Uuid(as_uuid=False), nullable=False),
+    Column("source", String(24), nullable=False),
+    Column("full_text", Text, nullable=False, server_default=""),
+    Column("segments", JSONB, nullable=False, server_default="[]"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "video_id"],
+        ["videos.workspace_id", "videos.id"],
+        name="fk_transcripts_workspace_video",
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint("workspace_id", "video_id", name="uq_transcripts_workspace_video"),
+    UniqueConstraint("workspace_id", "id", name="uq_transcripts_workspace_id"),
+)
+Index("idx_transcripts_workspace_video", transcripts.c.workspace_id, transcripts.c.video_id)
+
+ocr_frames = Table(
+    "ocr_frames",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("workspace_id", Uuid(as_uuid=False), nullable=False),
+    Column("video_id", Uuid(as_uuid=False), nullable=False),
+    Column("frames", JSONB, nullable=False, server_default="[]"),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "video_id"],
+        ["videos.workspace_id", "videos.id"],
+        name="fk_ocr_workspace_video",
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint("workspace_id", "video_id", name="uq_ocr_workspace_video"),
+)
+
+knowledge_points = Table(
+    "knowledge_points",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("workspace_id", Uuid(as_uuid=False), nullable=False),
+    Column("video_id", Uuid(as_uuid=False), nullable=False),
+    Column("category", String(24), nullable=False),
+    Column("content", Text, nullable=False),
+    Column("quote", Text, nullable=False, server_default=""),
+    Column("source_t", Float),
+    Column("source_label", String(64), nullable=False),
+    Column("difficulty", String(80)),
+    Column("chapter", String(240)),
+    Column("status", String(24), nullable=False, server_default="active"),
+    Column("merged_into", Uuid(as_uuid=False)),
+    Column("model", String(160)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "video_id"],
+        ["videos.workspace_id", "videos.id"],
+        name="fk_points_workspace_video",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "merged_into"],
+        ["knowledge_points.workspace_id", "knowledge_points.id"],
+        name="fk_points_workspace_merged_into",
+    ),
+    UniqueConstraint("workspace_id", "id", name="uq_points_workspace_id"),
+    CheckConstraint("status IN ('active', 'unverified', 'merged', 'dropped')", name="ck_points_status"),
+    CheckConstraint("category IN ('A', 'B', 'C')", name="ck_points_category"),
+)
+Index("idx_points_workspace", knowledge_points.c.workspace_id, knowledge_points.c.status, knowledge_points.c.chapter)
+Index(
+    "idx_points_merged_into",
+    knowledge_points.c.workspace_id,
+    knowledge_points.c.merged_into,
+    postgresql_where=knowledge_points.c.merged_into.is_not(None),
+)
+
+knowledge_point_sources = Table(
+    "knowledge_point_sources",
+    metadata,
+    Column("workspace_id", Uuid(as_uuid=False), nullable=False),
+    Column("point_id", Uuid(as_uuid=False), nullable=False),
+    Column("video_id", Uuid(as_uuid=False), nullable=False),
+    Column("source_label", String(32), nullable=False),
+    Column("source_t", Float),
+    Column("quote", Text, nullable=False, server_default=""),
+    ForeignKeyConstraint(
+        ["workspace_id", "point_id"],
+        ["knowledge_points.workspace_id", "knowledge_points.id"],
+        name="fk_point_sources_workspace_point",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
+        ["workspace_id", "video_id"],
+        ["videos.workspace_id", "videos.id"],
+        name="fk_point_sources_workspace_video",
+        ondelete="CASCADE",
+    ),
+    PrimaryKeyConstraint("workspace_id", "point_id", "video_id", name="pk_point_sources"),
+)
+Index("idx_point_sources_video", knowledge_point_sources.c.workspace_id, knowledge_point_sources.c.video_id)
+
+usage_ledger = Table(
+    "usage_ledger",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("workspace_id", Uuid(as_uuid=False), nullable=False),
+    Column("job_id", Uuid(as_uuid=False), nullable=False),
+    Column("usage_kind", String(24), nullable=False),
+    Column("provider", String(120), nullable=False),
+    Column("model", String(160), nullable=False),
+    Column("input_tokens", BigInteger, nullable=False, server_default="0"),
+    Column("cached_tokens", BigInteger, nullable=False, server_default="0"),
+    Column("output_tokens", BigInteger, nullable=False, server_default="0"),
+    Column("amount_microunits", BigInteger),
+    Column("state", String(24), nullable=False),
+    Column("billed_quantity", BigInteger),
+    Column("billed_unit", String(24)),
+    Column("request_key", String(200), nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "job_id"],
+        ["analysis_jobs.workspace_id", "analysis_jobs.id"],
+        name="fk_usage_workspace_job",
+        ondelete="CASCADE",
+    ),
+    UniqueConstraint("workspace_id", "request_key", name="uq_usage_request"),
+    CheckConstraint("input_tokens >= 0 AND cached_tokens >= 0 AND output_tokens >= 0", name="ck_usage_tokens_nonnegative"),
+)
+Index("idx_usage_workspace_time", usage_ledger.c.workspace_id, usage_ledger.c.created_at.desc())
+
+media_objects = Table(
+    "media_objects",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("workspace_id", Uuid(as_uuid=False), nullable=False),
+    Column("job_id", Uuid(as_uuid=False), nullable=False),
+    Column("object_key", String(512), nullable=False, unique=True),
+    Column("media_type", String(80), nullable=False),
+    Column("size_bytes", BigInteger, nullable=False),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("deleted_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    ForeignKeyConstraint(
+        ["workspace_id", "job_id"],
+        ["analysis_jobs.workspace_id", "analysis_jobs.id"],
+        name="fk_media_workspace_job",
+        ondelete="CASCADE",
+    ),
+    CheckConstraint("size_bytes >= 0", name="ck_media_size_nonnegative"),
+)
+Index(
+    "idx_media_expiry",
+    media_objects.c.expires_at,
+    postgresql_where=media_objects.c.deleted_at.is_(None),
 )
 
 
 def create_schema(engine: Engine) -> None:
-    """Create the initial Core schema for fresh development databases only."""
+    """Create the current metadata in a fresh development database only.
+
+    Production changes must use versioned migrations; this helper is not a
+    migration mechanism and must not be used to evolve an existing deployment.
+    """
     metadata.create_all(engine)
 
 
@@ -108,3 +365,13 @@ class WorkspaceRepository:
         with self._engine.connect() as conn:
             row = conn.execute(query).mappings().one_or_none()
         return dict(row) if row is not None else None
+
+    def list_for_owner(self, *, owner_user_id: str) -> list[dict[str, Any]]:
+        query = (
+            select(workspaces)
+            .where(workspaces.c.owner_user_id == owner_user_id)
+            .order_by(workspaces.c.created_at.asc())
+        )
+        with self._engine.connect() as conn:
+            rows = conn.execute(query).mappings().all()
+        return [dict(r) for r in rows]

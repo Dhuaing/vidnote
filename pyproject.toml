@@ -28,6 +28,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8"]
 ui = ["fastapi>=0.162", "uvicorn>=0.54"]
+hosted = ["psycopg[binary]>=3.3,<4", "av>=19,<20"]
 
 [project.scripts]
 dva = "dva.cli:main"
