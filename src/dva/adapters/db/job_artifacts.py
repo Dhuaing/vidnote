@@ -1,7 +1,7 @@
 """Lease-fenced persistence of private upload artifacts."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import delete, func, select
@@ -40,12 +40,21 @@ class UploadArtifacts:
             return conn.execute(self._authorized(job)).first() is not None
 
     def _lock(self, conn, job):
-        # Lock owner and workspace too, so revocation cannot race an artifact commit.
+        # Match admission/deletion's lock order: owner/workspace before job.
+        # Taking all joined rows in one query could lock job first and deadlock
+        # against deletion, which already holds the owner lock.
+        owner = conn.execute(select(workspaces.c.owner_user_id).join(
+            users, users.c.id == workspaces.c.owner_user_id).where(
+                workspaces.c.id == job["workspace_id"], users.c.id == job["created_by"],
+                users.c.status == "active", users.c.deleted_at.is_(None),
+            ).with_for_update(of=[users, workspaces])).first()
+        if owner is None:
+            raise LeaseLost("artifact owner is no longer active")
         row = conn.execute(self._authorized(job).where(
             analysis_jobs.c.status == "running",
             analysis_jobs.c.attempts == job["attempts"],
             analysis_jobs.c.lease_until > func.clock_timestamp(),
-        ).with_for_update(of=[users, workspaces, analysis_jobs])).first()
+        ).with_for_update(of=[analysis_jobs])).first()
         if row is None:
             raise LeaseLost("artifact write rejected")
         # Recheck the wall clock after acquiring locks: the lock wait itself may
@@ -114,6 +123,10 @@ class UploadArtifacts:
                     created_at=now, updated_at=now, **values,
                 ).on_conflict_do_update(index_elements=[table.c.workspace_id, table.c.video_id],
                                         set_={**values, "updated_at": now}))
+            conn.execute(media_objects.update().where(
+                media_objects.c.workspace_id == ws, media_objects.c.job_id == jid,
+                media_objects.c.deleted_at.is_(None),
+            ).values(expires_at=now + timedelta(hours=24)))
 
     def save_knowledge(self, job, points, *, markdown, model):
         ws, jid = job["workspace_id"], job["id"]

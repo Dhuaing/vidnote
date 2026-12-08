@@ -263,7 +263,8 @@ class JobRepository:
                 analysis_jobs.c.id == job_id,
                 analysis_jobs.c.status.in_(_ACTIVE_STATUSES),
             )
-            .values(status="cancelled", lease_until=None, updated_at=ts)
+            .values(status="cancelled", updated_at=ts,
+                    lease_until=case((analysis_jobs.c.status == "running", analysis_jobs.c.lease_until), else_=None))
             .returning(*analysis_jobs.c)
         )
         with self._engine.begin() as conn:

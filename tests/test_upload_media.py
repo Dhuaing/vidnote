@@ -53,7 +53,7 @@ def test_child_is_killed_on_cancellation_and_does_not_receive_keys(media, monkey
     with pytest.raises(LeaseLost):
         extractor(job, obj, Context())
     assert killed == created
-    assert not list((extractor.root / ".work").iterdir())
+    assert not list((extractor.root / ".work").rglob("extract-*"))
 
 
 def test_real_ffmpeg_child_handles_silent_video(tmp_path):

@@ -52,7 +52,9 @@ class LocalUploadExtractor:
 
     def __call__(self, job, media, ctx):
         source = self.resolve_media(job, media)
-        work = self.root / ".work"
+        work = self.root / ".work" / str(UUID(job["workspace_id"])) / str(UUID(job["id"]))
+        if work.resolve() != work:
+            raise ValueError("private work directory must not use symlinks")
         work.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Do not pass the database URL, model API key, cookies or unrelated secrets.
         allowed = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE",
