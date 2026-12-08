@@ -1,0 +1,281 @@
+"""Loopback-only, single-owner PostgreSQL upload UI/API; separate from legacy UI."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+from contextlib import asynccontextmanager
+import logging
+import os
+from pathlib import Path
+import secrets
+import threading
+from urllib.parse import urlsplit
+from uuid import UUID, NAMESPACE_URL, uuid5
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
+from sqlalchemy import select
+
+from dva.adapters.db import JobRepository, UserRepository, create_schema, make_postgres_engine
+from dva.adapters.db.core import workspaces
+from dva.adapters.db.errors import ActiveJobExistsError, NotFoundError
+from dva.adapters.db.upload_tasks import UploadTasks
+from dva.adapters.media.private_store import MAX_UPLOAD_BYTES, TYPES, PrivateMediaStore, UploadRejected
+
+log = logging.getLogger(__name__)
+ASSETS = Path(__file__).with_name("static") / "upload"
+COOKIE = "dva_local_session"
+
+
+def summary(job):
+    return {"id": job["id"], "status": job["status"], "stage": job["stage"],
+            "attempts": job["attempts"], "error_code": job["error_code"],
+            "created_at": job["created_at"].isoformat(),
+            "completed_stages": [s for s in job["progress"].get("completed_stages", [])
+                                 if s in ("extract", "knowledge")]}
+
+
+def create_app(engine, *, media_root: Path, workspace_id: str,
+               origin: str = "http://127.0.0.1:8001", cleanup_interval: float = 5,
+               model_provider: str = "已配置的模型服务") -> FastAPI:
+    parts = urlsplit(origin)
+    if (parts.hostname not in ("127.0.0.1", "localhost") or parts.scheme not in ("http", "https")
+            or parts.path or parts.query or parts.fragment or parts.username is not None):
+        raise ValueError("local upload API requires an exact loopback origin")
+    tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)))
+    # Allow an inactive owner's already-requested deletions to resume after a
+    # restart. Every user-facing API still checks that the owner is active.
+    with engine.connect() as conn:
+        if conn.execute(select(workspaces.c.id).where(workspaces.c.id == tasks.workspace_id)).first() is None:
+            raise NotFoundError("工作区不存在")
+    session, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+    stop = threading.Event()
+
+    def cleanup():
+        while not stop.wait(cleanup_interval):
+            try:
+                tasks.maintain()
+            except Exception:
+                log.warning("UPLOAD_CLEANUP_PENDING")
+
+    @asynccontextmanager
+    async def lifespan(app):
+        thread = threading.Thread(target=cleanup, name="dva-upload-cleanup", daemon=True)
+        if cleanup_interval > 0:
+            thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            if thread.ident is not None:
+                thread.join(timeout=5)
+
+    app = FastAPI(title="DVA 自部署上传", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.tasks = tasks
+
+    @app.middleware("http")
+    async def boundary(request: Request, call_next):
+        def reject(status, code, message):
+            return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
+        if request.headers.get("host", "").lower() != parts.netloc.lower():
+            return reject(421, "INVALID_HOST", "请通过配置的本机地址访问")
+        incoming_origin = request.headers.get("origin")
+        if incoming_origin is not None and incoming_origin != origin:
+            return reject(403, "INVALID_ORIGIN", "请求来源无效")
+        if request.url.path.startswith("/api/"):
+            if not secrets.compare_digest(request.cookies.get(COOKIE, "").encode(), session.encode()):
+                return reject(401, "SESSION_REQUIRED", "请刷新本地页面后重试")
+            if request.method not in ("GET", "HEAD", "OPTIONS"):
+                if incoming_origin != origin or not secrets.compare_digest(request.headers.get("x-csrf-token", "").encode(), csrf.encode()):
+                    return reject(403, "CSRF_REJECTED", "请求校验失败，请刷新页面")
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.warning("UPLOAD_REQUEST_FAILED")
+            response = reject(503, "REQUEST_FAILED", "服务暂不可用，请稍后重试")
+        response.headers.update({
+            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+        })
+        return response
+
+    @app.exception_handler(NotFoundError)
+    async def not_found(request, exc):
+        return JSONResponse({"error": {"code": "NOT_FOUND", "message": "任务或工作区不可用"}}, status_code=404)
+
+    @app.exception_handler(ActiveJobExistsError)
+    async def busy(request, exc):
+        return JSONResponse({"error": {"code": "ACTIVE_JOB_EXISTS", "message": "已有任务正在处理，请等待或取消"}}, status_code=409)
+
+    @app.exception_handler(UploadRejected)
+    async def invalid_upload(request, exc):
+        return JSONResponse({"error": {"code": "INVALID_UPLOAD", "message": str(exc)}}, status_code=422)
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request, exc):
+        return JSONResponse({"error": {"code": str(exc.detail), "message": {
+            "UPLOAD_TOO_LARGE": "文件超过 200MB", "RESULT_NOT_READY": "结果尚未就绪",
+            "UPLOAD_TIMEOUT": "上传超时，请重试", "UPLOAD_DISCONNECTED": "上传连接已中断",
+            "INVALID_HEADERS": "上传参数无效", "REQUEST_FAILED": "服务暂不可用，请稍后重试",
+        }.get(str(exc.detail), "请求未完成")}}, status_code=exc.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_parameters(request, exc):
+        return JSONResponse({"error": {"code": "INVALID_PARAMETERS", "message": "请求参数无效"}}, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def failure(request, exc):
+        log.warning("UPLOAD_REQUEST_FAILED")
+        return JSONResponse({"error": {"code": "REQUEST_FAILED", "message": "服务暂不可用，请稍后重试"}}, status_code=503)
+
+    @app.get("/")
+    def index():
+        response = FileResponse(ASSETS / "index.html")
+        response.set_cookie(COOKIE, session, httponly=True, samesite="strict", secure=parts.scheme == "https", max_age=86400)
+        return response
+
+    @app.get("/app.js")
+    def javascript():
+        return FileResponse(ASSETS / "app.js", media_type="text/javascript")
+
+    @app.get("/app.css")
+    def stylesheet():
+        return FileResponse(ASSETS / "app.css", media_type="text/css")
+
+    @app.get("/favicon.ico")
+    def favicon():
+        return Response(status_code=204)
+
+    @app.get("/api/session")
+    def local_session():
+        tasks.assert_available()
+        return {"csrf_token": csrf, "model_provider": model_provider}
+
+    @app.get("/api/jobs")
+    def list_jobs():
+        return {"jobs": [summary(j) for j in tasks.list()]}
+
+    @app.post("/api/uploads")
+    async def upload(request: Request):
+        extension = request.headers.get("x-file-extension", "").lower()
+        mime = request.headers.get("content-type", "").split(";")[0].lower()
+        try:
+            request_key = str(UUID(request.headers.get("idempotency-key", "")))
+            declared = int(request.headers.get("content-length", "0"))
+        except (ValueError, TypeError):
+            raise HTTPException(422, "INVALID_HEADERS")
+        if extension not in TYPES or mime != TYPES[extension] or declared < 0:
+            raise HTTPException(422, "INVALID_HEADERS")
+        if declared > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "UPLOAD_TOO_LARGE")
+        await run_in_threadpool(tasks.assert_available)
+        temporary, stream = tasks.store.temporary()
+        size = 0
+        try:
+            async with asyncio.timeout(1800):
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_UPLOAD_BYTES:
+                        raise HTTPException(413, "UPLOAD_TOO_LARGE")
+                    await run_in_threadpool(stream.write, chunk)
+                await run_in_threadpool(stream.flush)
+                await run_in_threadpool(os.fsync, stream.fileno())
+                stream.close()
+                tasks.store.validate(temporary, extension=extension, mime=mime, size=size)
+                job, created = await run_in_threadpool(tasks.accept, temporary,
+                    extension=extension, mime=mime, size=size, request_key=request_key)
+                return JSONResponse(summary(job), status_code=202 if created else 200)
+        except TimeoutError:
+            raise HTTPException(408, "UPLOAD_TIMEOUT")
+        except ClientDisconnect:
+            raise HTTPException(400, "UPLOAD_DISCONNECTED")
+        finally:
+            stream.close()
+            temporary.unlink(missing_ok=True)
+
+    @app.get("/api/jobs/{job_id}")
+    def get_job(job_id: UUID):
+        return summary(tasks.get(str(job_id)))
+
+    def ready(job_id):
+        try:
+            return tasks.result(str(job_id))
+        except ValueError:
+            raise HTTPException(409, "RESULT_NOT_READY")
+
+    @app.get("/api/jobs/{job_id}/result")
+    def result(job_id: UUID):
+        return ready(job_id)
+
+    @app.get("/api/jobs/{job_id}/export")
+    def export(job_id: UUID):
+        return PlainTextResponse(ready(job_id)["markdown"], headers={"Content-Disposition": 'attachment; filename="learning-manual.md"'})
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel(job_id: UUID):
+        tasks.get(str(job_id))
+        JobRepository(engine).cancel_owned(workspace_id=tasks.workspace_id, job_id=str(job_id))
+        return summary(tasks.get(str(job_id)))
+
+    @app.delete("/api/jobs/{job_id}")
+    def remove(job_id: UUID):
+        tasks.begin_delete(str(job_id))
+        try:
+            done = tasks.finish_delete(str(job_id))
+        except OSError:
+            done = False
+        return Response(status_code=204) if done else JSONResponse({"status": "deleting"}, status_code=202)
+
+    return app
+
+
+def initialize(engine):
+    from datetime import datetime, timezone
+    from sqlalchemy.dialects.postgresql import insert
+    create_schema(engine)
+    repo = UserRepository(engine)
+    owner = repo.get_by_email("selfhosted@localhost.invalid") or repo.create(
+        email="selfhosted@localhost.invalid", password_hash="!local-only!")
+    workspace_id = str(uuid5(NAMESPACE_URL, f"dva:local-workspace:{owner['id']}"))
+    with engine.begin() as conn:
+        conn.execute(insert(workspaces).values(id=workspace_id, owner_user_id=owner["id"],
+            name="我的学习空间", created_at=datetime.now(timezone.utc)).on_conflict_do_nothing())
+    return workspace_id
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="DVA loopback-only upload beta")
+    parser.add_argument("--init", action="store_true", help="explicitly create development schema/local owner")
+    parser.add_argument("--port", type=int, default=8001)
+    args = parser.parse_args(argv)
+    engine = None
+    try:
+        from sqlalchemy.engine import make_url
+        url = os.environ["DVA_DATABASE_URL"]
+        options = str(make_url(url).query.get("options", "")) + " -cstatement_timeout=10000"
+        engine = make_postgres_engine(url, pool_pre_ping=True, hide_parameters=True,
+                                      connect_args={"connect_timeout": 10, "options": options})
+        if args.init:
+            print(f"DVA_WORKSPACE_ID={initialize(engine)}")
+            return 0
+        root = Path(os.environ.get("DVA_ROOT", ".")).resolve()
+        from dva.config import load_config
+        app = create_app(engine, media_root=Path(os.environ.get("DVA_MEDIA_ROOT", str(root / "data" / "private_media"))),
+                         workspace_id=os.environ["DVA_WORKSPACE_ID"], origin=f"http://127.0.0.1:{args.port}",
+                         model_provider=urlsplit(load_config(root).llm_base_url).hostname or "已配置的模型服务")
+        import uvicorn
+        uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False)
+        return 0
+    except Exception:
+        log.error("UPLOAD_SERVER_STARTUP_FAILED: check database, schema and DVA_WORKSPACE_ID")
+        return 1
+    finally:
+        if engine is not None:
+            engine.dispose()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

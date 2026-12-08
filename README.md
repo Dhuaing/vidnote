@@ -25,7 +25,9 @@ CLI 是薄壳，核心逻辑在 `src/dva/` 各模块，可直接 import 作库�
 
 托管改造已加入 PostgreSQL repository、SQLite 导入工具和独立 Worker（`python -m dva.worker`），
 支持租约、重试、取消与单视频后台分析。Worker 的安装、私有媒体输入契约和验收记录见
-[数据库与任务执行验收](docs/数据库与任务执行验收.md)。网页上传入口与 Compose 仍在开发中，当前 Web UI 使用本地 SQLite/线程任务路径。
+[数据库与任务执行验收](docs/数据库与任务执行验收.md)。新增 PostgreSQL 上传页面由 `python -m dva.web` 启动，
+支持上传、进度、笔记/来源、导出、取消和删除；启动方式见 [自部署上传预览](docs/自部署上传预览.md)。
+`dva serve` 仍使用原来的 SQLite/线程任务页面；Compose 与完整 G2 验收正在开发中。
 
 ## 安装
 

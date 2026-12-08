@@ -2,7 +2,7 @@
 
 ## 状态
 
-已接受；发布前需完成 cache schema、HMAC 轮换与 timing-floor 实现。
+已接受；审核公开 connector 发布前需完成 cache schema、HMAC 轮换与 timing-floor 实现。上传 beta 不启用共享 cache，此项不阻塞上传入口发布。
 
 ## 日期
 
