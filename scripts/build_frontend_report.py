@@ -32,6 +32,17 @@ def build(template: Path, output: Path):
     patterns = {'body':original[41], 'h1':original[40], 'h2':original[42], 'h3':original[92], 'caption':original[96]}
     cover = [deepcopy(p._p) for p in original[:13]]
     toc_title = deepcopy(original[14]._p)
+    # Preserve the template's heading formatting while removing its stale TOC
+    # field/result runs. The title and the live TOC field must be separate
+    # paragraphs or Word may display the field instruction beside the title.
+    for child in list(toc_title):
+        if child.tag != qn('w:pPr'):
+            toc_title.remove(child)
+    title_run = OxmlElement('w:r')
+    title_text = OxmlElement('w:t')
+    title_text.text = '目录'
+    title_run.append(title_text)
+    toc_title.append(title_run)
     first_boundary = deepcopy(original[39]._p)
     for child in list(first_boundary):
         if child.tag != qn('w:pPr'):
@@ -76,25 +87,10 @@ def build(template: Path, output: Path):
             body.insert(len(body)-1, node)
         return para
 
-    toc = paragraph('body')
+    toc = paragraph('body', '[[DVA_TOC_FIELD]]')
     toc.paragraph_format.first_line_indent = Pt(0)
     for child in toc._p.pPr.xpath('./w:ind'):
         child.attrib.pop(qn('w:firstLineChars'), None)
-    toc.runs[0].text = ''
-    for field_type in ('begin', 'separate', 'end'):
-        run = toc.add_run()
-        element = OxmlElement('w:fldChar')
-        element.set(qn('w:fldCharType'), field_type)
-        if field_type == 'begin':
-            element.set(qn('w:dirty'), 'true')
-        run._r.append(element)
-        if field_type == 'begin':
-            instruction = OxmlElement('w:instrText')
-            instruction.set(qn('xml:space'), 'preserve')
-            instruction.text = ' TOC \\o "1-3" \\h \\z \\u \\b DVAReportBody '
-            toc.add_run()._r.append(instruction)
-        if field_type == 'separate':
-            toc.add_run('目录将在 Word 更新字段后生成。')
     body.insert(len(body)-1, first_boundary)
 
     bookmark_start = OxmlElement('w:bookmarkStart')
@@ -170,6 +166,10 @@ def build(template: Path, output: Path):
         if heading:
             p = paragraph('h'+str(len(heading[1])), heading[2])
             if len(heading[1]) == 1:
+                p.paragraph_format.page_break_before = True
+            elif heading[2].startswith('4.5 '):
+                # Keep the closing scope and delivery notes together rather
+                # than leaving their final paragraph alone on the next page.
                 p.paragraph_format.page_break_before = True
             if first_heading is None:
                 p._p.insert(1, bookmark_start)

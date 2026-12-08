@@ -20,9 +20,9 @@ DVA 来源于一个具体学习需求：创作者在多条视频里分享多年�
 
 ## 1.3 软硬件与智能体环境配置
 
-开发设备为 Windows 工作站，处理器 Intel Core i9-14900HX，24 核、32 逻辑处理器，物理内存 16GiB。前端为原生 HTML5、CSS 和 JavaScript ES Modules，使用现代 Chrome 或 Edge 浏览器，不依赖前端构建步骤或外部 CDN。服务端开发环境为 Python 3.14.0、FastAPI 0.162.0、SQLAlchemy 2.0.59；测试使用 PostgreSQL 17 和 Playwright 控制的本机 Chrome。
+开发设备为 Windows 工作站（Intel Core i9-14900HX，16GiB 内存）。前端采用原生 HTML5、CSS 与 JavaScript ES Modules，在 Chrome/Edge 运行，无构建步骤和外部 CDN。服务端使用 Python 3.14、FastAPI、SQLAlchemy；测试环境为 PostgreSQL 17，并由 Playwright 驱动本机 Chrome。
 
-开发采用 Codex 辅助分析需求、拆分模块、编写代码和执行检查。智能体使用本地项目说明与用户提供的课程报告模板作为上下文；不读取或写入用户模型密钥到文档中。页面预览、自动化检查和报告截图使用独立测试数据。
+开发由 Codex 辅助完成需求分析、模块拆分、编码和检查。页面预览、自动化检查与报告截图使用独立测试数据，不读取或记录用户模型密钥。
 
 # 2 项目原型设计
 
