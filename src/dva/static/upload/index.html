@@ -1,32 +1,31 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light" data-reading-size="normal">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>DVA · 视频经验知识库</title><link rel="stylesheet" href="/app.css">
-  <script src="/app.js" defer></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>DVA · 视频经验知识库</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
 </head>
 <body>
-  <header><a class="brand" href="/">DVA <span>视频经验知识库</span></a><span class="privacy">本机私有空间</span></header>
-  <main>
-    <section class="intro"><p class="eyebrow">从视频中学习</p><h1>把分享的经验，<br>整理成可回看的知识。</h1>
-      <p>上传一段视频，提取其中的方法、问题与解法，并保留原文依据。</p></section>
-    <p id="notice" class="notice" role="status" aria-live="polite" hidden></p>
-    <div class="columns">
-      <section class="card upload-card" aria-labelledby="upload-heading">
-        <h2 id="upload-heading">开始一次学习</h2><p class="muted">无需先选行业或主题，按视频内容整理。</p>
-        <label class="file-box" for="video"><span class="file-icon" aria-hidden="true">↥</span><strong>选择一个视频</strong><span>MP4 / MOV，最大 200MB</span>
-          <input id="video" type="file" accept=".mp4,.mov,video/mp4,video/quicktime" aria-describedby="file-name"></label>
-        <p id="file-name" class="file-name">尚未选择文件</p>
-        <button id="start" class="primary" disabled>上传并分析</button>
-        <div id="upload-progress" hidden><label for="progress">正在上传 <span id="percent">0%</span></label><progress id="progress" max="100" value="0"></progress><button id="stop-upload" class="quiet">停止上传</button></div>
-        <p class="footnote">转写和画面文字会发送给<span id="model-provider">已配置的模型服务</span>进行整理。原始视频保存在当前部署中，内容提取成功后 24 小时内清理；学习笔记保留至你删除任务。</p>
-      </section>
-      <section class="card tasks-card" aria-labelledby="tasks-heading"><div class="section-head"><h2 id="tasks-heading">我的分析</h2><button id="refresh" class="quiet">刷新</button></div>
-        <p id="empty" class="empty">还没有分析记录。<br><span>从左侧上传第一段视频。</span></p><ul id="jobs" class="jobs"></ul>
-      </section>
+  <a class="skip-link" href="#content">跳到正文</a>
+  <div id="demo-banner" class="demo-banner" hidden><strong>交互演示</strong><span>示例数据，不会上传文件、调用模型或修改真实任务。</span><a href="/">退出演示</a></div>
+  <div class="app-layout">
+    <aside id="sidebar" class="sidebar" aria-label="学习空间导航">
+      <a class="brand" href="#/overview"><span class="brand-mark" aria-hidden="true">D</span><span>DVA<small>视频经验知识库</small></span></a>
+      <p class="nav-label">学习空间</p><nav id="main-nav"></nav>
+      <div class="sidebar-bottom"><p><span class="privacy-dot" aria-hidden="true"></span>你的笔记默认私有</p><span id="mode-label">正在连接服务…</span></div>
+    </aside>
+    <button id="nav-backdrop" class="nav-backdrop" aria-label="关闭导航" hidden></button>
+    <div class="workspace">
+      <header class="topbar"><div class="topbar-start"><button id="menu-toggle" class="icon-button mobile-menu" aria-label="展开导航" aria-expanded="false" aria-controls="sidebar"></button><span id="breadcrumb">学习工作台</span></div><div class="topbar-actions"><a id="upload-chip" href="#/new" class="upload-chip" hidden></a><button id="theme-toggle" class="icon-button" aria-label="切换颜色主题"></button><span id="account-label" class="account-label">本机空间</span></div></header>
+      <div id="connection-banner" class="connection-banner" role="status" hidden><span>任务状态暂时无法更新，当前展示最近成功读取的记录。</span><button id="connection-retry" class="button quiet">重试连接</button></div>
+      <main id="content" class="content" tabindex="-1"><div class="loading-state" role="status">正在准备学习空间…</div></main>
+      <footer class="app-footer">DVA<span>从经验中学习，回到原文核对。</span><a href="?demo=1#/overview">查看交互演示</a></footer>
     </div>
-    <section id="result" class="card result-card" hidden aria-labelledby="result-heading"><div class="section-head"><h2 id="result-heading">学习笔记</h2><a id="download" class="button" download="learning-manual.md">导出 Markdown</a></div><article id="manual"></article><h3>原文依据</h3><ul id="sources" class="sources"></ul></section>
-  </main>
-  <footer>DVA · 自部署预览版</footer>
+  </div>
+  <div id="notice" class="toast" role="status" aria-live="polite" hidden></div>
+  <noscript><p class="noscript">此应用需要启用 JavaScript。你仍可通过 DVA 命令行使用本地分析功能。</p></noscript>
 </body>
 </html>

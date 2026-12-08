@@ -145,6 +145,12 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     def stylesheet():
         return FileResponse(ASSETS / "app.css", media_type="text/css")
 
+    @app.get("/assets/{filename}")
+    def frontend_module(filename: str):
+        if filename not in {"api.js", "demo.js", "ui.js", "views.js", "reader.js", "markdown.js", "auth.js"}:
+            raise HTTPException(404, "ASSET_NOT_FOUND")
+        return FileResponse(ASSETS / "assets" / filename, media_type="text/javascript")
+
     @app.get("/favicon.ico")
     def favicon():
         return Response(status_code=204)

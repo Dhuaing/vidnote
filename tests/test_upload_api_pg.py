@@ -279,3 +279,14 @@ def test_cleanup_resumes_after_restart_even_with_disabled_owner(space, monkeypat
     with engine.connect() as conn:
         assert conn.execute(select(func.count()).select_from(analysis_jobs)).scalar_one() == 0
     assert not list(root.rglob("*.mp4"))
+
+
+def test_frontend_modules_are_explicitly_allowlisted(space):
+    client, *_ = space
+    assert 'type="module"' in client.get('/').text
+    for name in ('api.js','demo.js','ui.js','views.js','reader.js','markdown.js','auth.js'):
+        response = client.get(f'/assets/{name}')
+        assert response.status_code == 200
+        assert response.headers['content-type'].startswith('text/javascript')
+    assert client.get('/assets/config.toml').status_code == 404
+    assert client.get('/assets/..%2f..%2fdata%2fconfig.toml').status_code == 404
