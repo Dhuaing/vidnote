@@ -64,6 +64,44 @@ sessions = Table(
 Index("idx_sessions_user", sessions.c.user_id)
 Index("idx_sessions_expiry", sessions.c.expires_at)
 
+invite_codes = Table(
+    "invite_codes",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("code_hash", LargeBinary(32), nullable=False, unique=True),
+    Column("note", String(200), nullable=False, server_default=""),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    Column("expires_at", DateTime(timezone=True)),
+    Column("used_at", DateTime(timezone=True)),
+    Column("used_by_user_id", Uuid(as_uuid=False), ForeignKey("users.id", ondelete="SET NULL")),
+    CheckConstraint("length(note) <= 200", name="ck_invite_note_length"),
+)
+Index("idx_invite_codes_used", invite_codes.c.used_at)
+
+auth_tokens = Table(
+    "auth_tokens",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column("user_id", Uuid(as_uuid=False), ForeignKey("users.id", ondelete="CASCADE"), nullable=False),
+    Column("purpose", String(32), nullable=False),
+    Column("token_hash", LargeBinary(32), nullable=False, unique=True),
+    Column("expires_at", DateTime(timezone=True), nullable=False),
+    Column("used_at", DateTime(timezone=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+    CheckConstraint("purpose IN ('verify_email', 'reset_password')", name="ck_auth_tokens_purpose"),
+)
+Index("idx_auth_tokens_user", auth_tokens.c.user_id)
+Index("idx_auth_tokens_expiry", auth_tokens.c.expires_at)
+
+auth_throttle = Table(
+    "auth_throttle",
+    metadata,
+    Column("bucket", String(200), primary_key=True),
+    Column("window_start", DateTime(timezone=True), nullable=False),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    CheckConstraint("attempts >= 0", name="ck_auth_throttle_attempts"),
+)
+
 workspaces = Table(
     "workspaces",
     metadata,

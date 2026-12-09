@@ -89,6 +89,24 @@ class UserRepository:
             raise NotFoundError(f"用户不存在: {user_id}")
         return dict(row)
 
+    def delete(self, user_id: str) -> bool:
+        """Hard delete an account created in the same breath (compensation only)."""
+        with self._engine.begin() as conn:
+            res = conn.execute(users.delete().where(users.c.id == user_id))
+        return (res.rowcount or 0) > 0
+
+    def set_password_hash(self, user_id: str, password_hash: str) -> dict[str, Any]:
+        with self._engine.begin() as conn:
+            row = conn.execute(
+                users.update()
+                .where(users.c.id == user_id)
+                .values(password_hash=password_hash)
+                .returning(*users.c)
+            ).mappings().one_or_none()
+        if row is None:
+            raise NotFoundError(f"用户不存在: {user_id}")
+        return dict(row)
+
     def update_status(
         self,
         user_id: str,

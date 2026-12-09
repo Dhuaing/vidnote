@@ -24,10 +24,20 @@ from dva.adapters.db.core import workspaces
 from dva.adapters.db.errors import ActiveJobExistsError, NotFoundError
 from dva.adapters.db.upload_tasks import UploadTasks
 from dva.adapters.media.private_store import MAX_UPLOAD_BYTES, TYPES, PrivateMediaStore, UploadRejected
+from dva.auth import AuthError, AuthRateLimited, AuthService, AuthSettings
+from dva.security import constant_time_equals, csrf_token
 
 log = logging.getLogger(__name__)
 ASSETS = Path(__file__).with_name("static") / "upload"
 COOKIE = "dva_local_session"
+AUTH_COOKIE = "dva_session"
+PUBLIC_AUTH_PATHS = frozenset({
+    "/api/auth/register",
+    "/api/auth/login",
+    "/api/auth/verify-email",
+    "/api/auth/request-reset",
+    "/api/auth/reset-password",
+})
 
 
 def summary(job):
@@ -40,7 +50,8 @@ def summary(job):
 
 def create_app(engine, *, media_root: Path, workspace_id: str,
                origin: str = "http://127.0.0.1:8001", cleanup_interval: float = 5,
-               model_provider: str = "已配置的模型服务") -> FastAPI:
+               model_provider: str = "已配置的模型服务",
+               hosted_auth: AuthService | None = None) -> FastAPI:
     parts = urlsplit(origin)
     if (parts.hostname not in ("127.0.0.1", "localhost") or parts.scheme not in ("http", "https")
             or parts.path or parts.query or parts.fragment or parts.username is not None):
@@ -86,11 +97,29 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         if incoming_origin is not None and incoming_origin != origin:
             return reject(403, "INVALID_ORIGIN", "请求来源无效")
         if request.url.path.startswith("/api/"):
-            if not secrets.compare_digest(request.cookies.get(COOKIE, "").encode(), session.encode()):
-                return reject(401, "SESSION_REQUIRED", "请刷新本地页面后重试")
-            if request.method not in ("GET", "HEAD", "OPTIONS"):
-                if incoming_origin != origin or not secrets.compare_digest(request.headers.get("x-csrf-token", "").encode(), csrf.encode()):
-                    return reject(403, "CSRF_REJECTED", "请求校验失败，请刷新页面")
+            if hosted_auth is not None:
+                token = request.cookies.get(AUTH_COOKIE, "")
+                public = request.url.path in PUBLIC_AUTH_PATHS
+                if not public:
+                    user = await run_in_threadpool(hosted_auth.authenticate, token)
+                    if user is None:
+                        return reject(401, "SESSION_REQUIRED", "请先登录学习空间")
+                    request.state.user = user
+                    request.state.session_token = token
+                if request.method not in ("GET", "HEAD", "OPTIONS"):
+                    if incoming_origin != origin:
+                        return reject(403, "INVALID_ORIGIN", "请求来源无效")
+                    if not public and not constant_time_equals(
+                        request.headers.get("x-csrf-token", ""),
+                        csrf_token(hosted_auth.settings.secret_key, token),
+                    ):
+                        return reject(403, "CSRF_REJECTED", "请求校验失败，请刷新页面")
+            else:
+                if not secrets.compare_digest(request.cookies.get(COOKIE, "").encode(), session.encode()):
+                    return reject(401, "SESSION_REQUIRED", "请刷新本地页面后重试")
+                if request.method not in ("GET", "HEAD", "OPTIONS"):
+                    if incoming_origin != origin or not secrets.compare_digest(request.headers.get("x-csrf-token", "").encode(), csrf.encode()):
+                        return reject(403, "CSRF_REJECTED", "请求校验失败，请刷新页面")
         try:
             response = await call_next(request)
         except Exception:
@@ -113,6 +142,15 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     @app.exception_handler(UploadRejected)
     async def invalid_upload(request, exc):
         return JSONResponse({"error": {"code": "INVALID_UPLOAD", "message": str(exc)}}, status_code=422)
+
+    @app.exception_handler(AuthError)
+    async def auth_failure(request, exc):
+        headers = {"Retry-After": str(exc.retry_after)} if isinstance(exc, AuthRateLimited) else None
+        return JSONResponse(
+            {"error": {"code": exc.code, "message": str(exc)}},
+            status_code=exc.status,
+            headers=headers,
+        )
 
     @app.exception_handler(HTTPException)
     async def http_error(request, exc):
@@ -154,9 +192,108 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         tasks.assert_available()
         return {"status": "ok"}
 
+    async def _payload(request: Request) -> dict:
+        try:
+            data = await request.json()
+        except Exception:
+            raise HTTPException(422, "INVALID_PARAMETERS")
+        if not isinstance(data, dict):
+            raise HTTPException(422, "INVALID_PARAMETERS")
+        return data
+
+    if hosted_auth is not None:
+        hosted_settings = hosted_auth.settings
+
+        def with_session_cookie(response: Response, raw: str) -> Response:
+            response.set_cookie(
+                AUTH_COOKIE, raw, httponly=True, samesite="strict",
+                secure=parts.scheme == "https",
+                max_age=hosted_settings.session_ttl_seconds, path="/",
+            )
+            return response
+
+        @app.post("/api/auth/register")
+        async def auth_register(request: Request):
+            data = await _payload(request)
+            user, dev_token = await run_in_threadpool(
+                hosted_auth.register,
+                invite_code=str(data.get("invite_code", "")),
+                email=str(data.get("email", "")),
+                password=str(data.get("password", "")),
+            )
+            body = {"message": "注册成功", "user": {"email": user["email"]}}
+            if dev_token:
+                body["dev_token"] = dev_token
+            return JSONResponse(body, status_code=201)
+
+        @app.post("/api/auth/login")
+        async def auth_login(request: Request):
+            data = await _payload(request)
+            client_ip = request.client.host if request.client else ""
+            raw, user = await run_in_threadpool(
+                hosted_auth.login,
+                email=str(data.get("email", "")),
+                password=str(data.get("password", "")),
+                client_ip=client_ip,
+            )
+            response = JSONResponse({
+                "user": {"email": user["email"]},
+                "csrf_token": csrf_token(hosted_settings.secret_key, raw),
+            })
+            return with_session_cookie(response, raw)
+
+        @app.post("/api/auth/logout")
+        async def auth_logout(request: Request):
+            await run_in_threadpool(hosted_auth.logout, request.state.session_token)
+            response = JSONResponse({"message": "已退出登录"})
+            response.delete_cookie(AUTH_COOKIE, path="/")
+            return response
+
+        @app.post("/api/auth/verify-email")
+        async def auth_verify_email(request: Request):
+            data = await _payload(request)
+            user = await run_in_threadpool(
+                hosted_auth.verify_email, token=str(data.get("token", ""))
+            )
+            return {"message": "邮箱已验证", "user": {"email": user["email"]}}
+
+        @app.post("/api/auth/request-reset")
+        async def auth_request_reset(request: Request):
+            data = await _payload(request)
+            dev_token = await run_in_threadpool(
+                hosted_auth.request_password_reset, email=str(data.get("email", ""))
+            )
+            body = {"message": "如果该邮箱已注册，重置链接已生成。"}
+            if dev_token:
+                body["dev_token"] = dev_token
+            return body
+
+        @app.post("/api/auth/reset-password")
+        async def auth_reset_password(request: Request):
+            data = await _payload(request)
+            user = await run_in_threadpool(
+                hosted_auth.reset_password,
+                token=str(data.get("token", "")),
+                password=str(data.get("password", "")),
+            )
+            return {"message": "密码已更新，请重新登录", "user": {"email": user["email"]}}
+
     @app.get("/api/session")
-    def local_session():
+    def local_session(request: Request):
         tasks.assert_available()
+        if hosted_auth is not None:
+            user = request.state.user
+            token = request.state.session_token
+            return {
+                "mode": "hosted",
+                "user": {
+                    "id": user["id"],
+                    "email": user["email"],
+                    "email_verified": user["email_verified_at"] is not None,
+                },
+                "csrf_token": csrf_token(hosted_auth.settings.secret_key, token),
+                "capabilities": {"accounts": True, "usage": True, "delete_account": True},
+            }
         return {"csrf_token": csrf, "model_provider": model_provider}
 
     @app.get("/api/jobs")
@@ -301,6 +438,8 @@ def main(argv=None):
                         help="bind address (127.0.0.1 on host; 0.0.0.0 inside loopback-mapped container)")
     parser.add_argument("--origin", default="", help="exact loopback origin (default http://127.0.0.1:<port>)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("DVA_PORT", "8001")))
+    parser.add_argument("--create-invite", nargs="?", const="", default=None,
+                        help="create one invite code in hosted mode and print it once")
     args = parser.parse_args(argv)
     origin = args.origin or os.environ.get("DVA_ORIGIN", "").strip() or f"http://127.0.0.1:{args.port}"
     if args.healthcheck:
@@ -319,8 +458,26 @@ def main(argv=None):
         options = str(make_url(url).query.get("options", "")) + " -cstatement_timeout=10000"
         engine = make_postgres_engine(url, pool_pre_ping=True, hide_parameters=True,
                                       connect_args={"connect_timeout": 10, "options": options})
+        hosted = None
+        if os.environ.get("DVA_HOSTED_ACCOUNTS", "").strip().lower() in ("1", "true", "yes"):
+            secret = (os.environ.get("DVA_SECRET_KEY") or "").strip()
+            if len(secret) < 32:
+                raise RuntimeError("DVA_HOSTED_ACCOUNTS requires DVA_SECRET_KEY (>= 32 chars)")
+            hosted = AuthService(
+                engine,
+                AuthSettings(
+                    secret_key=secret,
+                    session_ttl_seconds=int(os.environ.get("DVA_SESSION_TTL_SECONDS", "604800")),
+                    dev_tokens=os.environ.get("DVA_AUTH_DEV_TOKENS", "1").strip() != "0",
+                ),
+            )
         if args.init:
             print(f"DVA_WORKSPACE_ID={initialize(engine)}")
+            return 0
+        if args.create_invite is not None:
+            if hosted is None:
+                raise RuntimeError("--create-invite requires DVA_HOSTED_ACCOUNTS=1")
+            print(f"DVA_INVITE_CODE={hosted.create_invite(note=args.create_invite)}")
             return 0
         root = Path(os.environ.get("DVA_ROOT", ".")).resolve()
         workspace_id = os.environ.get("DVA_WORKSPACE_ID", "").strip()
@@ -330,7 +487,8 @@ def main(argv=None):
             workspace_id = resolve_local_workspace_id(engine)
         app = create_app(engine, media_root=Path(os.environ.get("DVA_MEDIA_ROOT", str(root / "data" / "private_media"))),
                          workspace_id=workspace_id, origin=origin,
-                         model_provider=urlsplit(load_config(root).llm_base_url).hostname or "已配置的模型服务")
+                         model_provider=urlsplit(load_config(root).llm_base_url).hostname or "已配置的模型服务",
+                         hosted_auth=hosted)
         import uvicorn
         uvicorn.run(app, host=args.host, port=args.port, access_log=False)
         return 0

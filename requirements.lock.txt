@@ -5,12 +5,16 @@
 # 本地 editable 安装行已剔除（-e . 由 pyproject 承担）。
 
 # 2026-12-09：T3.0 引入版本化迁移（Alembic 基线）
+# 2026-12-09：T3.1 引入托管账号（Argon2id）
 alembic==1.20.1
+argon2-cffi==25.1.0
+argon2-cffi-bindings==26.2.0
 annotated-doc==0.0.5
 annotated-types==0.8.0
 anyio==4.15.1
 av==19.0.2
 certifi==2026.10.23
+cffi==2.1.1
 charset-normalizer==3.5.2
 click==8.5.0
 colorama==0.4.6
@@ -47,6 +51,7 @@ opencv-python-headless==5.0.0.93
 opentelemetry-api==1.45.1
 packaging==26.3
 pillow==13.0.0
+pycparser==3.12
 playwright==1.64.1
 playwright-stealth==2.0.3
 pluggy==1.7.0

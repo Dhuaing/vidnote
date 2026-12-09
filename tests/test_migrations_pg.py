@@ -10,9 +10,10 @@ from sqlalchemy import inspect, text
 
 from dva.adapters.db import create_schema, make_postgres_engine
 from dva.adapters.db.core import metadata
-from dva.adapters.db.migration import current_revision, downgrade_database, upgrade_database
+from dva.adapters.db.migration import current_revision, downgrade_database, migration_config, upgrade_database
+from alembic.script import ScriptDirectory
 
-HEAD = "0001"
+HEAD = ScriptDirectory.from_config(migration_config()).get_current_head()
 
 
 @pytest.fixture
