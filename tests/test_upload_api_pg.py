@@ -281,12 +281,23 @@ def test_cleanup_resumes_after_restart_even_with_disabled_owner(space, monkeypat
     assert not list(root.rglob("*.mp4"))
 
 
-def test_frontend_modules_are_explicitly_allowlisted(space):
+def test_frontend_bundle_is_explicitly_allowlisted(space):
     client, *_ = space
-    assert 'type="module"' in client.get('/').text
-    for name in ('api.js','demo.js','ui.js','views.js','reader.js','markdown.js','auth.js'):
-        response = client.get(f'/assets/{name}')
-        assert response.status_code == 200
-        assert response.headers['content-type'].startswith('text/javascript')
+    index = client.get('/')
+    assert index.status_code == 200
+    assert 'type="module"' in index.text
+    assert '/app.js' in index.text
+
+    script = client.get('/app.js')
+    assert script.status_code == 200
+    assert script.headers['content-type'].startswith('text/javascript')
+
+    stylesheet = client.get('/app.css')
+    assert stylesheet.status_code == 200
+    assert stylesheet.headers['content-type'].startswith('text/css')
+
+    # 旧版拆分模块已随前端重做删除，服务端不再暴露 /assets/* 路由
+    for legacy in ('api.js', 'demo.js', 'ui.js', 'views.js', 'reader.js', 'markdown.js', 'auth.js'):
+        assert client.get(f'/assets/{legacy}').status_code == 404
     assert client.get('/assets/config.toml').status_code == 404
     assert client.get('/assets/..%2f..%2fdata%2fconfig.toml').status_code == 404
