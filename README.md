@@ -1,6 +1,6 @@
 # 抖音博主视频分析工具（dva）
 
-> 产品方向正在从单机个人工具升级为公共网站托管分析（用户结果私有）+ 开源自部署（自带模型 Key）。当前代码仍是本地原型；目标架构、实施顺序和 Phase A 推荐决策见 [托管产品架构方案](docs/托管产品架构方案-v0.1.md)、[托管产品实施任务板](docs/托管产品实施任务板.md) 和 [决策建议](docs/托管产品决策建议-v0.1.md)。
+> 产品方向已扩展为**自部署 Web 上传版（PostgreSQL + Worker + BYOK Docker Compose）**与**本地 CLI/SQLite 模式**并行，并向邀请制托管多用户版演进；目标架构、实施顺序和已冻结决策见 [托管产品架构方案](docs/托管产品架构方案-v0.1.md)、[托管产品实施任务板](docs/托管产品实施任务板.md) 和 [决策建议](docs/托管产品决策建议-v0.1.md)。
 
 输入博主主页链接，自动采集其全部公开视频，提取内容（字幕/语音转写/画面 OCR），
 用大模型逐条结构化总结，并可将一位博主的全部内容合成为一本流程化学习手册。
@@ -27,9 +27,34 @@ CLI 是薄壳，核心逻辑在 `src/dva/` 各模块，可直接 import 作库�
 支持租约、重试、取消与单视频后台分析。Worker 的安装、私有媒体输入契约和验收记录见
 [数据库与任务执行验收](docs/数据库与任务执行验收.md)。新增 PostgreSQL 上传页面由 `python -m dva.web` 启动，
 支持上传、进度、笔记/来源、导出、取消和删除；启动方式见 [自部署上传预览](docs/自部署上传预览.md)。
-`dva serve` 仍使用原来的 SQLite/线程任务页面；Compose 与完整 G2 验收正在开发中。
+`dva serve` 仍使用原来的 SQLite/线程任务页面；Web 上传版（`dva.web` + `dva.worker`）已提供 Compose 编排与 BYOK 密钥隔离。
 
-## 安装
+## 自部署 Web 版（Docker Compose + BYOK）
+
+适用于希望通过浏览器上传 MP4/MOV 视频、后台异步提取并阅读可溯源学习笔记的自部署场景（`web` 仅绑定本机回环 `127.0.0.1`，模型 API Key 仅注入 `worker`，不进入数据库、日志或前端）：
+
+```powershell
+# 方式一：使用 .env（.env 已 gitignore）
+Copy-Item .env.example .env
+# 编辑 .env，设置随机 POSTGRES_PASSWORD 与自己的 DVA_LLM_KEY
+docker compose up -d --build
+
+# 方式二：使用文件级 Docker Secrets（不把密钥放入环境变量）
+New-Item -ItemType Directory -Force secrets | Out-Null
+# 将数据库密码与模型 Key 分别写入 secrets/postgres_password.txt、secrets/dva_llm_key.txt
+docker compose -f compose.yaml -f compose.secrets.yaml up -d --build
+```
+
+启动后在浏览器访问 **http://127.0.0.1:8001**（演示模式无需数据库/模型 Key，可打开 `?demo=1#/overview`）。详细接口、安全边界、删除/TTL 策略及从旧 SQLite 只读迁移到 PostgreSQL（`dva migrate-pg`）见 [自部署上传预览](docs/自部署上传预览.md)。
+
+前端源码位于 `frontend/`（Vite + React 19 + TypeScript），修改前端后执行：
+
+```powershell
+npm --prefix frontend install
+npm --prefix frontend run build   # 构建产出直接写入 src/dva/static/upload/
+```
+
+## 安装（本地 CLI / SQLite 模式）
 
 ```powershell
 # Python 3.12+（开发用 3.14）

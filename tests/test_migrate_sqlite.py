@@ -3,17 +3,36 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 from contextlib import contextmanager
+from datetime import datetime, timezone
+from uuid import uuid4
 
 import pytest
+from sqlalchemy import func, select, text
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import IntegrityError
 
 from dva.adapters.db import (
+    BloggerVideoRepository,
+    UserRepository,
+    WorkspaceRepository,
     backup_sqlite,
+    create_schema,
+    make_postgres_engine,
     migrate_sqlite_to_postgres,
     migrated_point_uuid,
     open_readonly_repo,
+)
+from dva.adapters.db.core import (
+    analysis_jobs,
+    bloggers,
+    knowledge_point_sources,
+    knowledge_points,
+    ocr_frames,
+    transcripts,
+    videos,
 )
 from dva.db.repo import Repo
 from dva.db.schema import connect
@@ -450,3 +469,135 @@ def test_migrate_sqlite_to_postgres_is_idempotent_and_preserves_provenance(tmp_p
     assert len(stub.knowledge_points) == 3
     assert len(stub.knowledge_point_sources) == len(parent_edges) + 2
     assert hashlib.sha256(src.read_bytes()).hexdigest() == before_sha
+
+
+@pytest.fixture
+def pg_engine():
+    url = os.environ.get("DVA_TEST_PG_URL")
+    if not url:
+        pytest.skip("set DVA_TEST_PG_URL to run real PostgreSQL G1 tests")
+    schema = "g1_test_" + uuid4().hex
+    admin = make_postgres_engine(url)
+    with admin.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    engine = make_postgres_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        create_schema(engine)
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+def test_migrate_sqlite_to_real_postgres_idempotent(tmp_path, pg_engine) -> None:
+    src = tmp_path / "dva.db"
+    _seed_legacy_sqlite(src)
+
+    r1 = migrate_sqlite_to_postgres(
+        src,
+        pg_engine,
+        owner_email="g1-owner@example.invalid",
+        workspace_name="G1空间",
+    )
+    assert r1.bloggers == 1
+    assert r1.videos == 2
+    assert r1.transcripts == 2
+    assert r1.ocr_frames == 1
+    assert r1.knowledge_points == 3
+
+    r2 = migrate_sqlite_to_postgres(
+        src,
+        pg_engine,
+        owner_email="G1-Owner@example.invalid",
+        workspace_name="G1空间",
+    )
+    assert r2.user_id == r1.user_id
+    assert r2.workspace_id == r1.workspace_id
+
+    expected_parent = migrated_point_uuid(r1.workspace_id, 3)
+    with pg_engine.connect() as conn:
+        assert conn.execute(select(func.count()).select_from(bloggers)).scalar_one() == 1
+        assert conn.execute(select(func.count()).select_from(videos)).scalar_one() == 2
+        assert conn.execute(select(func.count()).select_from(transcripts)).scalar_one() == 2
+        assert conn.execute(select(func.count()).select_from(ocr_frames)).scalar_one() == 1
+        assert conn.execute(select(func.count()).select_from(knowledge_points)).scalar_one() == 3
+        merged_targets = conn.execute(
+            select(knowledge_points.c.merged_into).where(knowledge_points.c.status == "merged")
+        ).scalars().all()
+        assert merged_targets == [expected_parent, expected_parent]
+        parent_edge_count = conn.execute(
+            select(func.count())
+            .select_from(knowledge_point_sources)
+            .where(knowledge_point_sources.c.point_id == expected_parent)
+        ).scalar_one()
+        assert parent_edge_count == 2
+
+
+def test_postgres_composite_fk_rejects_cross_workspace_reference(pg_engine) -> None:
+    users_repo = UserRepository(pg_engine)
+    ws_repo = WorkspaceRepository(pg_engine)
+    bv_repo = BloggerVideoRepository(pg_engine)
+
+    u1 = users_repo.create(email="u1@example.invalid", password_hash="!")
+    u2 = users_repo.create(email="u2@example.invalid", password_hash="!")
+    ws1 = ws_repo.create(owner_user_id=u1["id"], name="ws1")
+    ws2 = ws_repo.create(owner_user_id=u2["id"], name="ws2")
+
+    b1 = bv_repo.upsert_blogger(workspace_id=ws1["id"], source_key="sec-1", display_name="b1")
+    v1 = bv_repo.upsert_video(workspace_id=ws1["id"], blogger_id=b1["id"], source_key="aw1")
+    now = datetime.now(timezone.utc)
+
+    # Cross-workspace video -> ws1 blogger must be rejected by fk_videos_workspace_blogger
+    with pytest.raises(IntegrityError):
+        with pg_engine.begin() as conn:
+            conn.execute(
+                videos.insert().values(
+                    id=str(uuid4()),
+                    workspace_id=ws2["id"],
+                    blogger_id=b1["id"],
+                    source_key="cross-aw",
+                    source_label="V1",
+                    metadata={},
+                    created_at=now,
+                )
+            )
+
+    # Cross-workspace knowledge_point -> ws1 video must be rejected by fk_points_workspace_video
+    with pytest.raises(IntegrityError):
+        with pg_engine.begin() as conn:
+            conn.execute(
+                knowledge_points.insert().values(
+                    id=str(uuid4()),
+                    workspace_id=ws2["id"],
+                    video_id=v1["id"],
+                    category="A",
+                    content="cross-tenant point",
+                    quote="",
+                    source_label="V1",
+                    status="active",
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+
+    # Cross-workspace analysis_job -> created_by=u1 in ws2 must be rejected by fk_jobs_workspace_owner
+    with pytest.raises(IntegrityError):
+        with pg_engine.begin() as conn:
+            conn.execute(
+                analysis_jobs.insert().values(
+                    id=str(uuid4()),
+                    workspace_id=ws2["id"],
+                    created_by=u1["id"],
+                    source_type="upload",
+                    status="queued",
+                    stage="queued",
+                    progress={},
+                    idempotency_key=str(uuid4()),
+                    quota_reserved=0,
+                    attempts=0,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )

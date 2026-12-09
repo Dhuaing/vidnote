@@ -7,6 +7,7 @@ on:
 
 jobs:
   test:
+    name: Python 离线测试（${{ matrix.os }}）
     strategy:
       fail-fast: false
       matrix:
@@ -27,4 +28,66 @@ jobs:
       - name: Test
         env:
           PYTHONIOENCODING: utf-8
+        run: pytest -q
+
+  frontend:
+    name: 前端测试与产物一致性
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+
+      - name: 单元与组件测试
+        working-directory: frontend
+        run: npm test
+
+      - name: 类型检查与构建
+        working-directory: frontend
+        run: npm run build
+
+      # 前端源码与提交到 src/dva/static/upload 的产物必须同步，防止服务端托管旧包
+      - name: 校验静态产物与源码同步
+        run: git diff --exit-code -- src/dva/static/upload
+
+  postgres:
+    name: 真机 PostgreSQL 契约测试
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: dva
+          POSTGRES_PASSWORD: dva
+          POSTGRES_DB: dva_test
+        ports:
+          - "5432:5432"
+        options: >-
+          --health-cmd "pg_isready -U dva -d dva_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -e ".[dev,ui,hosted]"
+
+      - name: Test
+        env:
+          PYTHONIOENCODING: utf-8
+          DVA_TEST_PG_URL: postgresql+psycopg://dva:dva@127.0.0.1:5432/dva_test
         run: pytest -q
