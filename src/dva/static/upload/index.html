@@ -1,31 +1,15 @@
 <!doctype html>
 <html lang="zh-CN" data-theme="light" data-reading-size="normal">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light dark" />
   <title>DVA · 视频经验知识库</title>
-  <link rel="stylesheet" href="/app.css">
-  <script type="module" src="/app.js"></script>
+  <script type="module" crossorigin src="/app.js"></script>
+  <link rel="stylesheet" crossorigin href="/app.css">
 </head>
 <body>
-  <a class="skip-link" href="#content">跳到正文</a>
-  <div id="demo-banner" class="demo-banner" hidden><strong>交互演示</strong><span>示例数据，不会上传文件、调用模型或修改真实任务。</span><a href="/">退出演示</a></div>
-  <div class="app-layout">
-    <aside id="sidebar" class="sidebar" aria-label="学习空间导航">
-      <a class="brand" href="#/overview"><span class="brand-mark" aria-hidden="true">D</span><span>DVA<small>视频经验知识库</small></span></a>
-      <p class="nav-label">学习空间</p><nav id="main-nav"></nav>
-      <div class="sidebar-bottom"><p><span class="privacy-dot" aria-hidden="true"></span>你的笔记默认私有</p><span id="mode-label">正在连接服务…</span></div>
-    </aside>
-    <button id="nav-backdrop" class="nav-backdrop" aria-label="关闭导航" hidden></button>
-    <div class="workspace">
-      <header class="topbar"><div class="topbar-start"><button id="menu-toggle" class="icon-button mobile-menu" aria-label="展开导航" aria-expanded="false" aria-controls="sidebar"></button><span id="breadcrumb">学习工作台</span></div><div class="topbar-actions"><a id="upload-chip" href="#/new" class="upload-chip" hidden></a><button id="theme-toggle" class="icon-button" aria-label="切换颜色主题"></button><span id="account-label" class="account-label">本机空间</span></div></header>
-      <div id="connection-banner" class="connection-banner" role="status" hidden><span>任务状态暂时无法更新，当前展示最近成功读取的记录。</span><button id="connection-retry" class="button quiet">重试连接</button></div>
-      <main id="content" class="content" tabindex="-1"><div class="loading-state" role="status">正在准备学习空间…</div></main>
-      <footer class="app-footer">DVA<span>从经验中学习，回到原文核对。</span><a href="?demo=1#/overview">查看交互演示</a></footer>
-    </div>
-  </div>
-  <div id="notice" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="root"></div>
   <noscript><p class="noscript">此应用需要启用 JavaScript。你仍可通过 DVA 命令行使用本地分析功能。</p></noscript>
 </body>
 </html>

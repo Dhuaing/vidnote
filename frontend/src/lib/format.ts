@@ -1,0 +1,86 @@
+import type { JobItem } from './types';
+
+export function jobTitle(job: JobItem): string {
+  return job.title || `视频分析 · ${job.id.slice(0, 8)}`;
+}
+
+export function statusLabel(job: JobItem): string {
+  if (job.stage === 'deleting') return '正在删除';
+  switch (job.status) {
+    case 'queued':
+      return '排队中';
+    case 'running':
+      return '分析中';
+    case 'retrying':
+      return '等待重试';
+    case 'succeeded':
+      return '已完成';
+    case 'failed':
+      return '分析失败';
+    case 'cancelled':
+      return '已取消';
+    default:
+      return job.status;
+  }
+}
+
+export function stageLabel(job: JobItem): string {
+  if (job.stage === 'deleting') return '正在清理原始媒体与结果记录';
+  if (job.status === 'succeeded') return '学习笔记已整理完成，可随时阅读与核对原文';
+  if (job.status === 'cancelled') return '任务已停止，不再继续处理';
+  if (job.status === 'failed') return errorExplanation(job.error_code);
+  if (job.status === 'queued') return '视频已接收，等待后台 Worker 领取';
+  if (job.stage === 'extract') return '正在提取语音转写与画面文字';
+  if (job.stage === 'knowledge') return '正在提炼经验条目并整理为结构化笔记';
+  return '后台正在处理';
+}
+
+export function errorExplanation(code: string | null): string {
+  switch (code) {
+    case 'OWNER_UNAVAILABLE':
+      return '当前工作区账户不可用，任务已中止。';
+    case 'ATTEMPTS_EXHAUSTED':
+      return '多次重试后仍未完成，请检查模型服务或媒体文件后重新上传。';
+    case 'UNSUPPORTED_SOURCE':
+      return '当前来源类型不受支持。';
+    case 'TRANSIENT_FAILURE':
+      return '外部模型或处理临时异常，系统会自动重试。';
+    default:
+      return '处理未能完成，可以重新上传或查看后台日志。';
+  }
+}
+
+export function formatTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('zh-CN', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date);
+}
+
+export function formatTimestamp(seconds: number | null | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+    return '视频级来源';
+  }
+  const mins = Math.floor(seconds / 60)
+    .toString()
+    .padStart(2, '0');
+  const secs = Math.floor(seconds % 60)
+    .toString()
+    .padStart(2, '0');
+  return `${mins}:${secs}`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function isActiveJob(job: JobItem): boolean {
+  return ['queued', 'running', 'retrying'].includes(job.status) || job.stage === 'deleting';
+}
