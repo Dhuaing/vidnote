@@ -54,9 +54,13 @@ jobs:
         working-directory: frontend
         run: npm run build
 
-      # 前端源码与提交到 src/dva/static/upload 的产物必须同步，防止服务端托管旧包
+      # 前端源码与提交到 src/dva/static/upload 的产物必须同步，防止服务端托管旧包。
+      # diff 覆盖已跟踪文件的改动；status 额外覆盖 build 新增却未被提交的产物
+      # （例如将来开启动态分包后的新 chunk）。
       - name: 校验静态产物与源码同步
-        run: git diff --exit-code -- src/dva/static/upload
+        run: |
+          git diff --exit-code -- src/dva/static/upload
+          test -z "$(git status --porcelain -- src/dva/static/upload)"
 
   postgres:
     name: 真机 PostgreSQL 契约测试
