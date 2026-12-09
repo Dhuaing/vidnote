@@ -315,12 +315,15 @@ Index(
 
 
 def create_schema(engine: Engine) -> None:
-    """Create the current metadata in a fresh development database only.
+    """Apply the versioned migrations up to head (development and test helper).
 
-    Production changes must use versioned migrations; this helper is not a
-    migration mechanism and must not be used to evolve an existing deployment.
+    The schema is owned by Alembic revisions under migrations/versions; callers must
+    never evolve a database with metadata.create_all. This helper stays as the single
+    bootstrap entry point so tests exercise the same path as production.
     """
-    metadata.create_all(engine)
+    from dva.adapters.db.migration import upgrade_database
+
+    upgrade_database(engine)
 
 
 def make_postgres_engine(url: str | URL, **options: Any) -> Engine:

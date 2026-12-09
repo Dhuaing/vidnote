@@ -1,0 +1,73 @@
+"""Versioned migration contract; DVA_TEST_PG_URL must point to a test database."""
+
+from __future__ import annotations
+
+import os
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import inspect, text
+
+from dva.adapters.db import create_schema, make_postgres_engine
+from dva.adapters.db.core import metadata
+from dva.adapters.db.migration import current_revision, downgrade_database, upgrade_database
+
+HEAD = "0001"
+
+
+@pytest.fixture
+def fresh_schema():
+    url = os.environ.get("DVA_TEST_PG_URL")
+    if not url:
+        pytest.skip("set DVA_TEST_PG_URL to run versioned migration tests")
+    schema = "t3_mig_" + uuid4().hex
+    admin = make_postgres_engine(url)
+    with admin.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    engine = make_postgres_engine(url, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+def _tables(engine) -> set[str]:
+    return set(inspect(engine).get_table_names())
+
+
+def test_upgrade_creates_every_table_and_stamps_head(fresh_schema) -> None:
+    upgrade_database(fresh_schema)
+
+    tables = _tables(fresh_schema)
+    assert set(metadata.tables) <= tables
+    assert "alembic_version" in tables
+    assert current_revision(fresh_schema) == HEAD
+
+
+def test_upgrade_is_idempotent(fresh_schema) -> None:
+    upgrade_database(fresh_schema)
+    before = _tables(fresh_schema)
+    upgrade_database(fresh_schema)
+    assert _tables(fresh_schema) == before
+    assert current_revision(fresh_schema) == HEAD
+
+
+def test_downgrade_empties_schema_and_upgrade_recovers(fresh_schema) -> None:
+    upgrade_database(fresh_schema)
+    downgrade_database(fresh_schema)
+
+    remaining = _tables(fresh_schema)
+    assert set(metadata.tables).isdisjoint(remaining)
+    assert current_revision(fresh_schema) is None
+
+    upgrade_database(fresh_schema)
+    assert set(metadata.tables) <= _tables(fresh_schema)
+    assert current_revision(fresh_schema) == HEAD
+
+
+def test_create_schema_runs_the_migration_path(fresh_schema) -> None:
+    create_schema(fresh_schema)
+    assert current_revision(fresh_schema) == HEAD

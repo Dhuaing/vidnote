@@ -23,6 +23,7 @@ dependencies = [
   "pillow>=13,<14",
   "imagehash>=4.3,<5",
   "sqlalchemy>=2.0,<3",
+  "alembic>=1.16,<2",
 ]
 
 [project.optional-dependencies]
@@ -39,6 +40,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/dva"]
+# Alembic 需要读取 versions/*.py 与 script.py.mako，确保非 .py 模板也进 wheel
+include = ["src/dva/adapters/db/migrations/**"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
