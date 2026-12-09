@@ -1,0 +1,131 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dva}
+      POSTGRES_DB: ${POSTGRES_DB:-dva}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    volumes:
+      - dva_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-dva}\" -d \"$${POSTGRES_DB:-dva}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 1g
+
+  init:
+    build: .
+    image: dva-selfhosted:local
+    restart: "no"
+    command: ["python", "-m", "dva.web", "--init"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DVA_POSTGRES_HOST: postgres
+      DVA_POSTGRES_PORT: "5432"
+      DVA_POSTGRES_USER: ${POSTGRES_USER:-dva}
+      DVA_POSTGRES_DB: ${POSTGRES_DB:-dva}
+      DVA_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  web:
+    build: .
+    image: dva-selfhosted:local
+    restart: unless-stopped
+    command:
+      - python
+      - -m
+      - dva.web
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --use-local-workspace
+    depends_on:
+      postgres:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${DVA_WEB_PORT:-8001}:8001"
+    environment:
+      DVA_POSTGRES_HOST: postgres
+      DVA_POSTGRES_PORT: "5432"
+      DVA_POSTGRES_USER: ${POSTGRES_USER:-dva}
+      DVA_POSTGRES_DB: ${POSTGRES_DB:-dva}
+      DVA_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      DVA_WORKSPACE_ID: ${DVA_WORKSPACE_ID:-}
+      DVA_ORIGIN: http://127.0.0.1:${DVA_WEB_PORT:-8001}
+      DVA_LLM_BASE_URL: ${DVA_LLM_BASE_URL:-https://api.deepseek.com/v1}
+      DVA_LLM_MODEL: ${DVA_LLM_MODEL:-deepseek-flash}
+    volumes:
+      - dva_private_media:/var/lib/dva/private_media
+      - dva_app_data:/var/lib/dva/data
+    healthcheck:
+      test: ["CMD", "python", "-m", "dva.web", "--healthcheck", "--port", "8001"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 512m
+
+  worker:
+    build: .
+    image: dva-selfhosted:local
+    restart: unless-stopped
+    command: ["python", "-m", "dva.worker"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+    environment:
+      DVA_POSTGRES_HOST: postgres
+      DVA_POSTGRES_PORT: "5432"
+      DVA_POSTGRES_USER: ${POSTGRES_USER:-dva}
+      DVA_POSTGRES_DB: ${POSTGRES_DB:-dva}
+      DVA_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      DVA_LLM_KEY: ${DVA_LLM_KEY:-}
+      DVA_LLM_BASE_URL: ${DVA_LLM_BASE_URL:-https://api.deepseek.com/v1}
+      DVA_LLM_MODEL: ${DVA_LLM_MODEL:-deepseek-flash}
+      # Hosted worker 的 ASR 在子进程内固定为 CPU small/int8（docs/数据库与任务执行验收.md），
+      # 不接受部署侧覆盖；因此这里不再暴露 DVA_ASR_MODEL / DVA_ASR_COMPUTE_TYPE。
+      HF_ENDPOINT: ${HF_ENDPOINT:-}
+    volumes:
+      - dva_private_media:/var/lib/dva/private_media
+      - dva_app_data:/var/lib/dva/data
+      - dva_model_cache:/var/cache/dva
+    healthcheck:
+      test: ["CMD", "python", "-m", "dva.worker", "--check"]
+      interval: 20s
+      timeout: 10s
+      retries: 5
+      start_period: 10s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 4g
+    cpus: 2.0
+
+volumes:
+  dva_postgres_data:
+  dva_private_media:
+  dva_app_data:
+  dva_model_cache:

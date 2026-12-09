@@ -1,0 +1,28 @@
+# Never include version control, virtualenvs, local data, or secrets in Docker build context
+.git
+.github
+.venv*
+.pytest_cache
+__pycache__
+*.pyc
+*.pyo
+dist
+build
+*.egg-info
+
+# Runtime state, databases, media, and secret files
+data
+tools
+secrets
+.env
+.env.*
+.dva.lock
+*.db
+*.sqlite*
+*.zip
+
+# Docs and local test fixtures are not needed inside the runtime container
+docs
+tests
+scripts
+frontend

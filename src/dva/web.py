@@ -145,15 +145,14 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     def stylesheet():
         return FileResponse(ASSETS / "app.css", media_type="text/css")
 
-    @app.get("/assets/{filename}")
-    def frontend_module(filename: str):
-        if filename not in {"api.js", "demo.js", "ui.js", "views.js", "reader.js", "markdown.js", "auth.js"}:
-            raise HTTPException(404, "ASSET_NOT_FOUND")
-        return FileResponse(ASSETS / "assets" / filename, media_type="text/javascript")
-
     @app.get("/favicon.ico")
     def favicon():
         return Response(status_code=204)
+
+    @app.get("/healthz")
+    def healthz():
+        tasks.assert_available()
+        return {"status": "ok"}
 
     @app.get("/api/session")
     def local_session():
@@ -252,15 +251,71 @@ def initialize(engine):
     return workspace_id
 
 
+def resolve_local_workspace_id(engine) -> str:
+    owner = UserRepository(engine).get_by_email("selfhosted@localhost.invalid")
+    if owner is None or owner.get("status") != "active" or owner.get("deleted_at") is not None:
+        raise NotFoundError("本地默认工作区尚未初始化")
+    workspace_id = str(uuid5(NAMESPACE_URL, f"dva:local-workspace:{owner['id']}"))
+    with engine.connect() as conn:
+        exists = conn.execute(
+            select(workspaces.c.id).where(
+                workspaces.c.id == workspace_id,
+                workspaces.c.owner_user_id == owner["id"],
+            )
+        ).first()
+    if exists is None:
+        raise NotFoundError("本地默认工作区尚未初始化")
+    return workspace_id
+
+
+def probe_health(*, port: int, origin: str, timeout: float = 5.0) -> int:
+    import json
+    import urllib.request
+
+    parts = urlsplit(origin)
+    if parts.hostname not in ("127.0.0.1", "localhost") or not parts.netloc:
+        return 1
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{int(port)}/healthz",
+        headers={"Host": parts.netloc},
+        method="GET",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return 1
+            body = json.loads(resp.read().decode("utf-8"))
+            return 0 if body.get("status") == "ok" else 1
+    except Exception:
+        return 1
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="DVA loopback-only upload beta")
     parser.add_argument("--init", action="store_true", help="explicitly create development schema/local owner")
-    parser.add_argument("--port", type=int, default=8001)
+    parser.add_argument("--healthcheck", action="store_true", help="probe local /healthz HTTP endpoint")
+    parser.add_argument("--use-local-workspace", action="store_true",
+                        help="use initialized local workspace when DVA_WORKSPACE_ID is unset")
+    parser.add_argument("--host", default=os.environ.get("DVA_BIND_HOST", "127.0.0.1"),
+                        help="bind address (127.0.0.1 on host; 0.0.0.0 inside loopback-mapped container)")
+    parser.add_argument("--origin", default="", help="exact loopback origin (default http://127.0.0.1:<port>)")
+    parser.add_argument("--port", type=int, default=int(os.environ.get("DVA_PORT", "8001")))
     args = parser.parse_args(argv)
+    origin = args.origin or os.environ.get("DVA_ORIGIN", "").strip() or f"http://127.0.0.1:{args.port}"
+    if args.healthcheck:
+        return probe_health(port=args.port, origin=origin)
+    if args.host not in ("127.0.0.1", "0.0.0.0"):
+        log.error("UPLOAD_SERVER_STARTUP_FAILED: unsupported bind host")
+        return 1
     engine = None
     try:
         from sqlalchemy.engine import make_url
-        url = os.environ["DVA_DATABASE_URL"]
+        from dva.config import load_config, resolve_database_url
+
+        url = resolve_database_url()
+        if not url:
+            raise RuntimeError("DVA_DATABASE_URL is required")
         options = str(make_url(url).query.get("options", "")) + " -cstatement_timeout=10000"
         engine = make_postgres_engine(url, pool_pre_ping=True, hide_parameters=True,
                                       connect_args={"connect_timeout": 10, "options": options})
@@ -268,12 +323,16 @@ def main(argv=None):
             print(f"DVA_WORKSPACE_ID={initialize(engine)}")
             return 0
         root = Path(os.environ.get("DVA_ROOT", ".")).resolve()
-        from dva.config import load_config
+        workspace_id = os.environ.get("DVA_WORKSPACE_ID", "").strip()
+        if not workspace_id:
+            if not args.use_local_workspace:
+                raise RuntimeError("DVA_WORKSPACE_ID is required")
+            workspace_id = resolve_local_workspace_id(engine)
         app = create_app(engine, media_root=Path(os.environ.get("DVA_MEDIA_ROOT", str(root / "data" / "private_media"))),
-                         workspace_id=os.environ["DVA_WORKSPACE_ID"], origin=f"http://127.0.0.1:{args.port}",
+                         workspace_id=workspace_id, origin=origin,
                          model_provider=urlsplit(load_config(root).llm_base_url).hostname or "已配置的模型服务")
         import uvicorn
-        uvicorn.run(app, host="127.0.0.1", port=args.port, access_log=False)
+        uvicorn.run(app, host=args.host, port=args.port, access_log=False)
         return 0
     except Exception:
         log.error("UPLOAD_SERVER_STARTUP_FAILED: check database, schema and DVA_WORKSPACE_ID")

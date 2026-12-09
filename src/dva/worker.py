@@ -16,7 +16,7 @@ from dva.adapters.db.job_artifacts import UploadArtifacts
 from dva.adapters.media.local_upload import LocalUploadExtractor
 from dva.application.jobs import JobWorker
 from dva.application.uploads import UploadPipeline
-from dva.config import load_config
+from dva.config import load_config, read_secret, resolve_database_url
 
 log = logging.getLogger(__name__)
 
@@ -48,7 +48,11 @@ def main(argv=None) -> int:
     modes.add_argument("--once", action="store_true", help="poll and execute at most one job")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    url = os.environ.get("DVA_DATABASE_URL")
+    try:
+        url = resolve_database_url()
+    except RuntimeError:
+        log.error("DVA_DATABASE_URL_INVALID")
+        return 2
     if not url:
         log.error("DVA_DATABASE_URL is required")
         return 2
@@ -65,7 +69,12 @@ def main(argv=None) -> int:
         if args.check:
             log.info("WORKER_DATABASE_READY")
             return 0
-        if not os.environ.get("DVA_LLM_KEY"):
+        try:
+            key = read_secret("DVA_LLM_KEY")
+        except RuntimeError:
+            log.error("DVA_LLM_KEY_INVALID")
+            return 2
+        if not key:
             log.error("DVA_LLM_KEY is required")
             return 2
         root = Path(os.environ.get("DVA_ROOT", ".")).resolve()

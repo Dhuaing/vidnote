@@ -9,3 +9,8 @@ dist/
 build/
 *.egg-info/
 .dva.lock
+.env
+.env.*
+!.env.example
+secrets/
+frontend/node_modules/

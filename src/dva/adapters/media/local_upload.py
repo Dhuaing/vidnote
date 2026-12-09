@@ -58,8 +58,8 @@ class LocalUploadExtractor:
         work.mkdir(parents=True, exist_ok=True, mode=0o700)
         # Do not pass the database URL, model API key, cookies or unrelated secrets.
         allowed = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE",
-                   "LOCALAPPDATA", "APPDATA", "HF_ENDPOINT", "HTTPS_PROXY", "HTTP_PROXY",
-                   "NO_PROXY", "SSL_CERT_FILE"}
+                   "LOCALAPPDATA", "APPDATA", "HF_ENDPOINT", "HF_HOME", "XDG_CACHE_HOME",
+                   "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE"}
         env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
         env.update({"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"})
         with tempfile.TemporaryDirectory(prefix="extract-", dir=work) as folder:

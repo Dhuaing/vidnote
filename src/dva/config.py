@@ -11,6 +11,11 @@ import os
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
+
+from sqlalchemy.engine import URL
+
+_FORBIDDEN_LLM_CONFIG_KEYS = frozenset({"api_key", "apikey", "key", "secret", "token"})
 
 
 @dataclass(frozen=True)
@@ -84,6 +89,16 @@ def _paths(root: Path) -> Paths:
     )
 
 
+def _validate_llm_base_url(url: str, field_name: str) -> str:
+    value = str(url or "").strip()
+    if not value:
+        return ""
+    parts = urlsplit(value)
+    if parts.username is not None or parts.password is not None:
+        raise ValueError(f"{field_name} 禁止包含用户名或密钥凭证")
+    return value
+
+
 def load_config(root: Path | None = None) -> Config:
     root = (root or Path.cwd()).resolve()
     merged = {k: dict(v) for k, v in DEFAULTS.items()}
@@ -91,13 +106,39 @@ def load_config(root: Path | None = None) -> Config:
     if cfg_file.exists():
         with cfg_file.open("rb") as fh:
             user = tomllib.load(fh)
+        llm_section = user.get("llm")
+        if isinstance(llm_section, dict):
+            forbidden = sorted(
+                k for k in llm_section if str(k).strip().lower() in _FORBIDDEN_LLM_CONFIG_KEYS
+            )
+            if forbidden:
+                raise ValueError("禁止在 config.toml 中写入模型密钥；请使用环境变量或 Docker secret 注入")
         for section, values in user.items():
             if isinstance(values, dict) and section in merged:
                 merged[section].update(values)
+
+    env_overrides = (
+        ("DVA_LLM_BASE_URL", "llm", "base_url"),
+        ("DVA_LLM_MODEL", "llm", "model"),
+        ("DVA_LLM_BASE_URL_LEARN", "llm", "base_url_learn"),
+        ("DVA_LLM_MODEL_LEARN", "llm", "model_learn"),
+        ("DVA_ASR_MODEL", "asr", "model"),
+        ("DVA_ASR_COMPUTE_TYPE", "asr", "compute_type"),
+    )
+    for env_key, section, key in env_overrides:
+        raw = os.environ.get(env_key)
+        if raw is not None and raw.strip():
+            merged[section][key] = raw.strip()
+
+    llm_base_url = _validate_llm_base_url(merged["llm"]["base_url"], "llm.base_url")
+    llm_base_url_learn = _validate_llm_base_url(
+        merged["llm"]["base_url_learn"], "llm.base_url_learn"
+    )
+
     return Config(
-        llm_base_url=merged["llm"]["base_url"],
+        llm_base_url=llm_base_url,
         llm_model=merged["llm"]["model"],
-        llm_base_url_learn=merged["llm"]["base_url_learn"],
+        llm_base_url_learn=llm_base_url_learn,
         llm_model_learn=merged["llm"]["model_learn"],
         llm_batch=int(merged["llm"]["batch"]),
         llm_price_hit=float(merged["llm"]["price_hit"]),
@@ -118,12 +159,58 @@ def load_config(root: Path | None = None) -> Config:
     )
 
 
-def require_llm_key(env: str = "DVA_LLM_KEY") -> str:
-    """指定用途的 key：优先读 env（如 DVA_LLM_KEY_LEARN），缺省回落 DVA_LLM_KEY。
+def read_secret(env: str) -> str:
+    """Read a secret from ``ENV`` or Docker secret file ``ENV_FILE``.
 
-    分层后端时 learn 可用不同供应商的 key；只跑一个后端则只需设 DVA_LLM_KEY。
+    Never includes secret values or filesystem paths in raised exception messages.
     """
-    key = os.environ.get(env, "") or os.environ.get("DVA_LLM_KEY", "")
+    direct = os.environ.get(env, "").strip()
+    file_var = f"{env}_FILE"
+    file_path = os.environ.get(file_var, "").strip()
+    if direct and file_path:
+        raise RuntimeError(f"{env} 与 {file_var} 不能同时设置")
+    if direct:
+        return direct
+    if not file_path:
+        return ""
+    try:
+        value = Path(file_path).read_text(encoding="utf-8").strip()
+    except OSError as exc:
+        raise RuntimeError(f"无法读取密钥文件配置项 {file_var}") from exc
+    if not value:
+        raise RuntimeError(f"密钥文件配置项 {file_var} 内容为空")
+    return value
+
+
+def resolve_database_url() -> str | URL:
+    """Resolve PostgreSQL URL from ``DVA_DATABASE_URL(_FILE)`` or ``DVA_POSTGRES_*``."""
+    direct = read_secret("DVA_DATABASE_URL")
+    if direct:
+        return direct
+    host = os.environ.get("DVA_POSTGRES_HOST", "").strip()
+    if not host:
+        return ""
+    password = read_secret("DVA_POSTGRES_PASSWORD")
+    if not password:
+        raise RuntimeError("DVA_POSTGRES_PASSWORD（或 DVA_POSTGRES_PASSWORD_FILE）未设置")
+    user = os.environ.get("DVA_POSTGRES_USER", "dva").strip() or "dva"
+    database = os.environ.get("DVA_POSTGRES_DB", "dva").strip() or "dva"
+    port = int(os.environ.get("DVA_POSTGRES_PORT", "5432").strip() or "5432")
+    return URL.create(
+        "postgresql+psycopg",
+        username=user,
+        password=password,
+        host=host,
+        port=port,
+        database=database,
+    )
+
+
+def require_llm_key(env: str = "DVA_LLM_KEY") -> str:
+    """指定用途的 key：优先读 env / env_FILE，缺省回落 DVA_LLM_KEY / DVA_LLM_KEY_FILE。"""
+    key = read_secret(env)
+    if not key and env != "DVA_LLM_KEY":
+        key = read_secret("DVA_LLM_KEY")
     if not key:
-        raise RuntimeError(f"环境变量 {env} 未设置（LLM 功能需要；其他工序不受影响）")
+        raise RuntimeError(f"环境变量 {env}（或 {env}_FILE）未设置（LLM 功能需要；其他工序不受影响）")
     return key
