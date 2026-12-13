@@ -99,6 +99,7 @@ def test_upload_reserves_monthly_minutes(space):
     assert row["billed_quantity"] == 60
     assert row["billed_unit"] == "second"
 
+    assert space["client"].get("/api/session").json()["capabilities"]["usage"] is True
     usage = space["client"].get("/api/usage").json()
     assert usage["limit_minutes"] == 2
     assert usage["used_minutes"] == 1.0

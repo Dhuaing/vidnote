@@ -349,7 +349,11 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                     "model_provider": "平台模型服务",
                     "user": None,
                     "workspace": None,
-                    "capabilities": {"accounts": True, "usage": True, "delete_account": True},
+                    "capabilities": {
+                        "accounts": True,
+                        "usage": quota is not None,
+                        "delete_account": True,
+                    },
                 }
             token = request.state.session_token
             workspace = request.state.workspace
@@ -363,7 +367,11 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                 },
                 "workspace": {"id": workspace["id"], "name": workspace["name"]},
                 "csrf_token": csrf_token(hosted_auth.settings.secret_key, token),
-                "capabilities": {"accounts": True, "usage": True, "delete_account": True},
+                "capabilities": {
+                    "accounts": True,
+                    "usage": quota is not None,
+                    "delete_account": True,
+                },
             }
         tasks.assert_available()
         return {"csrf_token": csrf, "model_provider": model_provider}

@@ -69,6 +69,8 @@ def test_session_bootstrap_is_anonymous_without_cookie(hosted):
     assert body["user"] is None
     assert body["workspace"] is None
     assert body["capabilities"]["accounts"] is True
+    # Quota is opt-in; without DVA_QUOTA_ENABLED the usage page stays on the BYOK copy.
+    assert body["capabilities"]["usage"] is False
     assert "csrf_token" not in body
 
 
