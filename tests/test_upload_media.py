@@ -82,4 +82,8 @@ with patch('dva.extract.ocr_frames.run', return_value=[]):
     result = subprocess.run([sys.executable, "-c", script, str(source), str(output), str(tmp_path)],
                             capture_output=True, timeout=30)
     assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
-    assert json.loads(output.read_text("utf-8")) == {"full_text": "", "segments": [], "ocr": []}
+    payload = json.loads(output.read_text("utf-8"))
+    assert payload["full_text"] == ""
+    assert payload["segments"] == [] and payload["ocr"] == []
+    # Duration feeds media-minute quota settlement (T3.3).
+    assert 1.0 <= payload["duration_seconds"] <= 3.0

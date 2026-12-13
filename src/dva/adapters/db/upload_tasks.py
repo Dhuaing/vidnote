@@ -15,8 +15,9 @@ from dva.adapters.db.job_artifacts import artifact_id
 
 
 class UploadTasks:
-    def __init__(self, engine, store, workspace_id: str):
+    def __init__(self, engine, store, workspace_id: str, *, quota=None):
         self.engine, self.store, self.workspace_id = engine, store, workspace_id
+        self.quota = quota
         self._last_sweep = 0.0
 
     def owner(self, conn, *, lock=False):
@@ -42,10 +43,12 @@ class UploadTasks:
                     analysis_jobs.c.idempotency_key == request_key)).mappings().one_or_none()
                 if existing is not None:
                     return dict(existing), False
+                # Reserve before inserting so a denial leaves no job or media row.
+                reserved = self.quota.reserve(conn, workspace_id=self.workspace_id, now=now) if self.quota else 0
                 job = conn.execute(analysis_jobs.insert().values(
                     id=jid, workspace_id=self.workspace_id, created_by=owner, source_type="upload",
                     status="queued", stage="queued", progress={}, idempotency_key=request_key,
-                    attempts=0, quota_reserved=0, created_at=now, updated_at=now,
+                    attempts=0, quota_reserved=reserved, created_at=now, updated_at=now,
                 ).returning(*analysis_jobs.c)).mappings().one()
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 temporary.replace(target)
@@ -53,6 +56,9 @@ class UploadTasks:
                 conn.execute(media_objects.insert().values(
                     id=oid, workspace_id=self.workspace_id, job_id=jid, object_key=key,
                     media_type=mime, size_bytes=size, created_at=now, expires_at=now + timedelta(days=7)))
+                if self.quota:
+                    self.quota.record(conn, workspace_id=self.workspace_id, job_id=jid,
+                                      reserved_seconds=reserved, now=now)
             committed = True
             return dict(job), True
         except IntegrityError as exc:

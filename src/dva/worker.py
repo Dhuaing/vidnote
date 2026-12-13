@@ -17,6 +17,7 @@ from dva.adapters.media.local_upload import LocalUploadExtractor
 from dva.application.jobs import JobWorker
 from dva.application.uploads import UploadPipeline
 from dva.config import load_config, read_secret, resolve_database_url
+from dva.quota import QuotaService, quota_from_environment
 
 log = logging.getLogger(__name__)
 
@@ -37,8 +38,47 @@ def build_worker(engine, *, config_root: Path, media_root: Path):
         logging.getLogger(name).disabled = True
     pipeline = UploadPipeline(
         artifacts, LocalUploadExtractor(media_root, config_root), client, model=cfg.llm_model)
-    return JobWorker(JobRepository(engine), authorize=artifacts.authorize,
+    store = JobRepository(engine)
+    quota = quota_from_environment(engine)
+    if quota is not None:
+        store = QuotaSettlingStore(store, quota)  # type: ignore[assignment]
+    return JobWorker(store, authorize=artifacts.authorize,
                      pipelines={"upload": pipeline.stages()})
+
+
+class QuotaSettlingStore:
+    """Delegates to JobRepository and settles the media reservation on terminal states."""
+
+    def __init__(self, store: JobRepository, quota: QuotaService) -> None:
+        self._store, self._quota = store, quota
+        self._claimed: dict | None = None
+
+    def claim_next(self, **kwargs):
+        self._claimed = self._store.claim_next(**kwargs)
+        return self._claimed
+
+    def heartbeat(self, **kwargs):
+        return self._store.heartbeat(**kwargs)
+
+    def finish(self, **kwargs):
+        row = self._store.finish(**kwargs)
+        job = self._claimed
+        self._claimed = None
+        if row is None or job is None:
+            return row
+        try:
+            fresh = self._store.get_owned(
+                workspace_id=job["workspace_id"], job_id=job["id"]
+            ) or job
+            media_seconds = int((fresh.get("progress") or {}).get("media_seconds") or 0)
+            self._quota.settle_job(
+                workspace_id=job["workspace_id"], job_id=job["id"],
+                status=str(kwargs["status"]), media_seconds=media_seconds,
+            )
+        except Exception:
+            # A pending settlement must never turn a finished job into a failure.
+            log.warning("QUOTA_SETTLEMENT_PENDING job=%s", job["id"])
+        return row
 
 
 def main(argv=None) -> int:

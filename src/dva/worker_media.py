@@ -63,7 +63,9 @@ def extract(source: Path, output: Path, config_root: Path):
                   transcript.full_text, transcript.segments, cfg)
     output.write_text(json.dumps({"full_text": transcript.full_text,
                                  "segments": [s.model_dump() for s in transcript.segments],
-                                 "ocr": [o.model_dump() for o in ocr]}, ensure_ascii=False), "utf-8")
+                                 "ocr": [o.model_dump() for o in ocr],
+                                 "duration_seconds": duration},
+                                ensure_ascii=False), "utf-8")
 
 
 if __name__ == "__main__":

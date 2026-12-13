@@ -25,6 +25,7 @@ from dva.adapters.db.errors import ActiveJobExistsError, NotFoundError
 from dva.adapters.db.upload_tasks import UploadTasks
 from dva.adapters.media.private_store import MAX_UPLOAD_BYTES, TYPES, PrivateMediaStore, UploadRejected
 from dva.auth import AuthError, AuthRateLimited, AuthService, AuthSettings
+from dva.quota import QuotaExceeded, quota_from_environment
 from dva.security import constant_time_equals, csrf_token
 
 log = logging.getLogger(__name__)
@@ -56,7 +57,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     if (parts.hostname not in ("127.0.0.1", "localhost") or parts.scheme not in ("http", "https")
             or parts.path or parts.query or parts.fragment or parts.username is not None):
         raise ValueError("local upload API requires an exact loopback origin")
-    tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)))
+    quota = quota_from_environment(engine)
+    tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)), quota=quota)
     # Allow an inactive owner's already-requested deletions to resume after a
     # restart. Every user-facing API still checks that the owner is active.
     with engine.connect() as conn:
@@ -72,7 +74,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         workspace_id = getattr(request.state, "workspace_id", None)
         if not workspace_id:
             raise HTTPException(403, "WORKSPACE_REQUIRED")
-        return UploadTasks(engine, tasks.store, workspace_id)
+        return UploadTasks(engine, tasks.store, workspace_id, quota=quota)
 
     def require_job_owner(request: Request, job: dict) -> dict:
         """Defence in depth: a job must belong to the session user, not just the workspace."""
@@ -166,6 +168,10 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     @app.exception_handler(UploadRejected)
     async def invalid_upload(request, exc):
         return JSONResponse({"error": {"code": "INVALID_UPLOAD", "message": str(exc)}}, status_code=422)
+
+    @app.exception_handler(QuotaExceeded)
+    async def quota_exceeded(request, exc):
+        return JSONResponse({"error": {"code": "QUOTA_EXCEEDED", "message": str(exc)}}, status_code=429)
 
     @app.exception_handler(AuthError)
     async def auth_failure(request, exc):
@@ -327,6 +333,12 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         tasks.assert_available()
         return {"csrf_token": csrf, "model_provider": model_provider}
 
+    @app.get("/api/usage")
+    def usage(request: Request):
+        if quota is None:
+            raise HTTPException(404, "NOT_FOUND")
+        return quota.summary(workspace_id=scoped_tasks(request).workspace_id)
+
     @app.get("/api/jobs")
     def list_jobs(request: Request):
         return {"jobs": [summary(j) for j in scoped_tasks(request).list()]}
@@ -396,6 +408,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         scoped = scoped_tasks(request)
         require_job_owner(request, scoped.get(str(job_id)))
         JobRepository(engine).cancel_owned(workspace_id=scoped.workspace_id, job_id=str(job_id))
+        if quota is not None:
+            quota.release(workspace_id=scoped.workspace_id, job_id=str(job_id))
         return summary(scoped.get(str(job_id)))
 
     @app.delete("/api/jobs/{job_id}")
@@ -403,6 +417,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         scoped = scoped_tasks(request)
         require_job_owner(request, scoped.get(str(job_id)))
         scoped.begin_delete(str(job_id))
+        if quota is not None:
+            quota.release(workspace_id=scoped.workspace_id, job_id=str(job_id))
         try:
             done = scoped.finish_delete(str(job_id))
         except OSError:

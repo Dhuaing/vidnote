@@ -30,6 +30,10 @@ class UploadPipeline:
             "full_text": transcript.full_text, "segments": [s.model_dump() for s in transcript.segments],
             "ocr": [o.model_dump() for o in ocr],
         })
+        # Media duration feeds quota settlement; 0 keeps the reservation untouched.
+        media_seconds = int(raw.get("duration_seconds") or 0)
+        if media_seconds > 0:
+            ctx.progress["media_seconds"] = media_seconds
 
     def knowledge(self, ctx):
         if self.artifacts.has_knowledge(ctx.job):
