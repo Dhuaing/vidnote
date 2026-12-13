@@ -1,6 +1,6 @@
 import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from '../src/App';
 import { DemoApi } from '../src/lib/demo';
 
@@ -23,6 +23,89 @@ describe('App 路由与无障碍', () => {
       expect(document.activeElement?.tagName).toBe('H1');
     });
     expect(document.activeElement?.textContent).toContain('分析任务');
+  });
+
+  it('首页展示不对称主推卡片与顶部灵动岛、底部悬浮导航', async () => {
+    window.location.hash = '#/overview';
+    render(<App />);
+
+    await screen.findByText('最近完成 · 可回溯原文');
+    expect(screen.getByRole('navigation', { name: '主导航' })).toBeInTheDocument();
+    expect(screen.getByText(/分析中：团队协作中的问题定位与交接/)).toBeInTheDocument();
+    expect(screen.getByText('快速投递视频')).toBeInTheDocument();
+  });
+
+  it('知识库与精读一体化视图支持目录、字号切换与按需滑出原文依据', async () => {
+    window.location.hash = '#/library';
+    render(<App />);
+
+    await screen.findByRole('heading', { level: 1, name: /把问题解决过程，变成可以复用的经验/ });
+    expect(screen.getByRole('navigation', { name: '笔记目录' })).toBeInTheDocument();
+
+    const sourceBtn = screen.getByRole('button', { name: /原文依据/ });
+    expect(sourceBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(sourceBtn);
+    expect(sourceBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByText(/01:16/)).toBeInTheDocument();
+  });
+
+  it('Ctrl+K 唤起全局检索面板并可过滤跳转', async () => {
+    window.location.hash = '#/overview';
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: /学习工作台/ });
+
+    fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
+    const searchInput = await screen.findByRole('searchbox', { name: '搜索知识笔记与快捷命令' });
+    fireEvent.change(searchInput, { target: { value: '客户反馈' } });
+    const option = await screen.findByRole('option', { name: /把客户反馈整理成改进动作/ });
+    expect(option).toBeInTheDocument();
+    fireEvent.click(option);
+    expect(window.location.hash).toContain('#/read/');
+  });
+
+  it('设置页支持切换配色方案并持久化到 html dataset，且无内联 style（满足 CSP）', async () => {
+    localStorage.clear();
+    window.location.hash = '#/settings';
+    const view = render(<App />);
+
+    await screen.findByRole('heading', { level: 1, name: /设置/ });
+    expect(document.documentElement.dataset.palette).toBe('cobalt');
+    expect(view.container.querySelector('[style]')).toBeNull();
+
+    const sageOption = screen.getByLabelText('云松青苔');
+    fireEvent.click(sageOption);
+    expect(document.documentElement.dataset.palette).toBe('sage');
+    expect(localStorage.getItem('dva.ui.palette')).toBe('sage');
+  });
+
+  it('书架筛选打字不会误切换正文或重复请求 /result', async () => {
+    const getResultSpy = vi.spyOn(DemoApi.prototype, 'getResult');
+    window.location.hash = '#/library';
+    render(<App />);
+
+    await screen.findByRole('heading', { level: 1, name: /把问题解决过程，变成可以复用的经验/ });
+    const callsBefore = getResultSpy.mock.calls.length;
+
+    const shelfSearch = screen.getByRole('searchbox', { name: '搜索我的知识库' });
+    fireEvent.change(shelfSearch, { target: { value: '客户反馈' } });
+    expect(screen.getByText('把客户反馈整理成改进动作')).toBeInTheDocument();
+    expect(getResultSpy.mock.calls.length).toBe(callsBefore);
+  });
+
+  it('CommandPalette 在任意焦点下按 Escape 都能关闭', async () => {
+    window.location.hash = '#/overview';
+    render(<App />);
+    await screen.findByRole('heading', { level: 1, name: /学习工作台/ });
+
+    fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
+    expect(await screen.findByRole('dialog', { name: '全局检索与快捷跳转' })).toBeInTheDocument();
+
+    const escBtn = screen.getByRole('button', { name: 'Esc' });
+    escBtn.focus();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '全局检索与快捷跳转' })).toBeNull();
+    });
   });
 });
 

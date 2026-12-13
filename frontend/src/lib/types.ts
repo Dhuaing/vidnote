@@ -76,10 +76,12 @@ export interface UsageInfo {
 
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type ReadingSize = 'compact' | 'normal' | 'large';
+export type PalettePreference = 'cobalt' | 'indigo' | 'paper' | 'sage' | 'ink';
 
 export interface Preferences {
   theme: ThemePreference;
   size: ReadingSize;
+  palette: PalettePreference;
 }
 
 export interface DvaApi {

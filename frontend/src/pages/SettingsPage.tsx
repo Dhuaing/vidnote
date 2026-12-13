@@ -1,5 +1,11 @@
 import { PageHeading } from '../components/Common';
-import type { Preferences, ReadingSize, SessionInfo, ThemePreference } from '../lib/types';
+import type {
+  PalettePreference,
+  Preferences,
+  ReadingSize,
+  SessionInfo,
+  ThemePreference,
+} from '../lib/types';
 
 interface SettingsPageProps {
   session: SessionInfo | null;
@@ -8,6 +14,17 @@ interface SettingsPageProps {
   onLogout: () => void;
   onDeleteAccount: () => void;
 }
+
+const PALETTE_CHOICES: {
+  value: PalettePreference;
+  label: string;
+}[] = [
+  { value: 'cobalt', label: '冰雾钴蓝' },
+  { value: 'indigo', label: '雾白深靛' },
+  { value: 'paper', label: '宣纸赭红' },
+  { value: 'sage', label: '云松青苔' },
+  { value: 'ink', label: '珍珠石炭' },
+];
 
 export function SettingsPage({
   session,
@@ -26,11 +43,32 @@ export function SettingsPage({
     <section>
       <PageHeading
         title="设置"
-        subtitle="调整纸感阅读偏好，查看当前部署模式与隐私边界。"
+        subtitle="自定义空间配色、阅读偏好，查看当前部署模式与隐私边界。"
       />
 
       <div className="panel settings-section">
         <h2>阅读偏好</h2>
+
+        <fieldset className="preference-options">
+          <legend>配色方案</legend>
+          {PALETTE_CHOICES.map((choice) => (
+            <label key={choice.value} className="radio-option">
+              <input
+                type="radio"
+                name="palette"
+                value={choice.value}
+                checked={preferences.palette === choice.value}
+                onChange={() => onChangePreferences({ palette: choice.value })}
+              />
+              <span className="palette-swatch" data-swatch={choice.value} aria-hidden="true">
+                <span className="palette-swatch-base" />
+                <span className="palette-swatch-accent" />
+              </span>
+              <span>{choice.label}</span>
+            </label>
+          ))}
+        </fieldset>
+
         <fieldset className="preference-options">
           <legend>颜色主题</legend>
           {themeChoices.map((choice) => (

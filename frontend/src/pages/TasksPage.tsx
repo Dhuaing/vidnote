@@ -25,6 +25,13 @@ export function TasksPage({
   onJobAction,
 }: TasksPageProps) {
   const normalized = query.trim().toLowerCase();
+  const statusTabs = [
+    { value: 'all', label: '全部' },
+    { value: 'running', label: '处理中' },
+    { value: 'succeeded', label: '已完成' },
+    { value: 'failed', label: '分析失败' },
+    { value: 'cancelled', label: '已取消' },
+  ];
   const filtered = jobs.filter((job) => {
     if (statusFilter !== 'all') {
       if (statusFilter === 'running') {
@@ -46,7 +53,7 @@ export function TasksPage({
         title="分析任务"
         subtitle="查看后台队列进度，随时取消进行中的任务或彻底清理视频与笔记。"
         action={
-          <a className="button primary" href="#/new">
+          <a className="button primary pill" href="#/new">
             <Icon name="plus" />
             新建分析
           </a>
@@ -65,7 +72,21 @@ export function TasksPage({
               onChange={(e) => onQueryChange(e.target.value)}
             />
           </div>
+          <div className="status-pills" role="group" aria-label="快速按状态筛选">
+            {statusTabs.map((tab) => (
+              <button
+                key={tab.value}
+                type="button"
+                className={`status-pill${statusFilter === tab.value ? ' active' : ''}`}
+                aria-pressed={statusFilter === tab.value}
+                onClick={() => onStatusChange(tab.value)}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
           <select
+            className="status-select"
             aria-label="按任务状态筛选"
             value={statusFilter}
             onChange={(e) => onStatusChange(e.target.value)}

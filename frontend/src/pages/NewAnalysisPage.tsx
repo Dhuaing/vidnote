@@ -62,7 +62,10 @@ export function NewAnalysisPage({
               accept=".mp4,.mov,video/mp4,video/quicktime"
               disabled={uploadBusy}
               aria-label="选择要分析的视频文件"
-              onChange={(e) => onChooseFile(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                onChooseFile(e.target.files?.[0] || null);
+                e.currentTarget.value = '';
+              }}
             />
             <span className="upload-symbol" aria-hidden="true">
               <Icon name="upload" />

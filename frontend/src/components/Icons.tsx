@@ -9,8 +9,6 @@ export type IconName =
   | 'settings'
   | 'sun'
   | 'moon'
-  | 'menu'
-  | 'close'
   | 'upload'
   | 'search'
   | 'copy'
@@ -19,9 +17,11 @@ export type IconName =
   | 'back'
   | 'lock'
   | 'check'
-  | 'clock'
   | 'alert'
-  | 'doc';
+  | 'doc'
+  | 'chevronRight'
+  | 'fontSize'
+  | 'panelRight';
 
 const PATHS: Record<IconName, React.ReactNode> = {
   overview: (
@@ -77,19 +77,6 @@ const PATHS: Record<IconName, React.ReactNode> = {
     </>
   ),
   moon: <path d="M19 14.5A7.5 7.5 0 0 1 9.5 5a7.5 7.5 0 1 0 9.5 9.5z" />,
-  menu: (
-    <>
-      <path d="M4 7h16" />
-      <path d="M4 12h16" />
-      <path d="M4 17h16" />
-    </>
-  ),
-  close: (
-    <>
-      <path d="M6 6l12 12" />
-      <path d="M18 6L6 18" />
-    </>
-  ),
   upload: (
     <>
       <path d="M12 15V4" />
@@ -136,12 +123,6 @@ const PATHS: Record<IconName, React.ReactNode> = {
     </>
   ),
   check: <path d="M5 12.5l4.5 4.5L19 7.5" />,
-  clock: (
-    <>
-      <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 7.5v5l3 2" />
-    </>
-  ),
   alert: (
     <>
       <circle cx="12" cy="12" r="8.5" />
@@ -155,6 +136,21 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="M14 3v4h4" />
       <path d="M9 12h6" />
       <path d="M9 16h4" />
+    </>
+  ),
+  chevronRight: <path d="M9 6l6 6-6 6" />,
+  fontSize: (
+    <>
+      <path d="M4 18l4.5-12L13 18" />
+      <path d="M5.5 14h6" />
+      <path d="M15.5 18v-7" />
+      <path d="M18 11c1.7 0 3 1 3 2.7V18" />
+    </>
+  ),
+  panelRight: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M15 4v16" />
     </>
   ),
 };

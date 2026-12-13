@@ -84,3 +84,36 @@ export function formatBytes(bytes: number): string {
 export function isActiveJob(job: JobItem): boolean {
   return ['queued', 'running', 'retrying'].includes(job.status) || job.stage === 'deleting';
 }
+
+export function greetingByHour(now = new Date()): string {
+  const hour = now.getHours();
+  if (hour < 6) return '夜深了';
+  if (hour < 12) return '上午好';
+  if (hour < 14) return '中午好';
+  if (hour < 18) return '下午好';
+  return '晚上好';
+}
+
+export function relativeTime(iso: string, now = Date.now()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const diffMs = Math.max(0, now - date.getTime());
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 2) return '刚刚';
+  if (mins < 60) return `${mins} 分钟前`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return '昨天';
+  if (days < 7) return `${days} 天前`;
+  return formatTime(iso);
+}
+
+export function stagePercent(job: JobItem): number | null {
+  if (job.stage === 'deleting') return null;
+  if (job.status === 'succeeded') return 100;
+  if (job.status === 'queued') return 12;
+  if (job.stage === 'extract') return 46;
+  if (job.stage === 'knowledge') return 82;
+  return null;
+}
