@@ -65,6 +65,23 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     session, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     stop = threading.Event()
 
+    def scoped_tasks(request: Request) -> UploadTasks:
+        """Jobs are always addressed through the authenticated session's workspace."""
+        if hosted_auth is None:
+            return tasks
+        workspace_id = getattr(request.state, "workspace_id", None)
+        if not workspace_id:
+            raise HTTPException(403, "WORKSPACE_REQUIRED")
+        return UploadTasks(engine, tasks.store, workspace_id)
+
+    def require_job_owner(request: Request, job: dict) -> dict:
+        """Defence in depth: a job must belong to the session user, not just the workspace."""
+        if hosted_auth is not None and job.get("created_by") != request.state.user["id"]:
+            raise NotFoundError("任务不存在")
+        return job
+
+    FORBIDDEN_OWNER_KEYS = ("owner", "owner_id", "owner_user_id", "user_id", "created_by", "workspace_id")
+
     def cleanup():
         while not stop.wait(cleanup_interval):
             try:
@@ -98,14 +115,21 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             return reject(403, "INVALID_ORIGIN", "请求来源无效")
         if request.url.path.startswith("/api/"):
             if hosted_auth is not None:
+                # Authorization is derived from the session only; owner fields in the
+                # URL are rejected instead of silently ignored.
+                if any(key in request.query_params for key in FORBIDDEN_OWNER_KEYS):
+                    return reject(400, "INVALID_PARAMETERS", "请求参数无效")
                 token = request.cookies.get(AUTH_COOKIE, "")
                 public = request.url.path in PUBLIC_AUTH_PATHS
                 if not public:
                     user = await run_in_threadpool(hosted_auth.authenticate, token)
                     if user is None:
                         return reject(401, "SESSION_REQUIRED", "请先登录学习空间")
+                    workspace = await run_in_threadpool(hosted_auth.workspace_for, user["id"])
                     request.state.user = user
                     request.state.session_token = token
+                    request.state.workspace_id = workspace["id"]
+                    request.state.workspace = workspace
                 if request.method not in ("GET", "HEAD", "OPTIONS"):
                     if incoming_origin != origin:
                         return reject(403, "INVALID_ORIGIN", "请求来源无效")
@@ -189,7 +213,12 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
 
     @app.get("/healthz")
     def healthz():
-        tasks.assert_available()
+        if hosted_auth is None:
+            tasks.assert_available()
+        else:
+            # Hosted deployments have no single bootstrap workspace: probe the database.
+            with engine.connect() as conn:
+                conn.execute(select(1))
         return {"status": "ok"}
 
     async def _payload(request: Request) -> dict:
@@ -280,10 +309,10 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
 
     @app.get("/api/session")
     def local_session(request: Request):
-        tasks.assert_available()
         if hosted_auth is not None:
             user = request.state.user
             token = request.state.session_token
+            workspace = request.state.workspace
             return {
                 "mode": "hosted",
                 "user": {
@@ -291,14 +320,16 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                     "email": user["email"],
                     "email_verified": user["email_verified_at"] is not None,
                 },
+                "workspace": {"id": workspace["id"], "name": workspace["name"]},
                 "csrf_token": csrf_token(hosted_auth.settings.secret_key, token),
                 "capabilities": {"accounts": True, "usage": True, "delete_account": True},
             }
+        tasks.assert_available()
         return {"csrf_token": csrf, "model_provider": model_provider}
 
     @app.get("/api/jobs")
-    def list_jobs():
-        return {"jobs": [summary(j) for j in tasks.list()]}
+    def list_jobs(request: Request):
+        return {"jobs": [summary(j) for j in scoped_tasks(request).list()]}
 
     @app.post("/api/uploads")
     async def upload(request: Request):
@@ -313,7 +344,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             raise HTTPException(422, "INVALID_HEADERS")
         if declared > MAX_UPLOAD_BYTES:
             raise HTTPException(413, "UPLOAD_TOO_LARGE")
-        await run_in_threadpool(tasks.assert_available)
+        scoped = scoped_tasks(request)
+        await run_in_threadpool(scoped.assert_available)
         temporary, stream = tasks.store.temporary()
         size = 0
         try:
@@ -327,7 +359,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                 await run_in_threadpool(os.fsync, stream.fileno())
                 stream.close()
                 tasks.store.validate(temporary, extension=extension, mime=mime, size=size)
-                job, created = await run_in_threadpool(tasks.accept, temporary,
+                job, created = await run_in_threadpool(scoped.accept, temporary,
                     extension=extension, mime=mime, size=size, request_key=request_key)
                 return JSONResponse(summary(job), status_code=202 if created else 200)
         except TimeoutError:
@@ -339,34 +371,40 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             temporary.unlink(missing_ok=True)
 
     @app.get("/api/jobs/{job_id}")
-    def get_job(job_id: UUID):
-        return summary(tasks.get(str(job_id)))
+    def get_job(job_id: UUID, request: Request):
+        scoped = scoped_tasks(request)
+        return summary(require_job_owner(request, scoped.get(str(job_id))))
 
-    def ready(job_id):
+    def ready(request: Request, job_id):
+        scoped = scoped_tasks(request)
+        require_job_owner(request, scoped.get(str(job_id)))
         try:
-            return tasks.result(str(job_id))
+            return scoped.result(str(job_id))
         except ValueError:
             raise HTTPException(409, "RESULT_NOT_READY")
 
     @app.get("/api/jobs/{job_id}/result")
-    def result(job_id: UUID):
-        return ready(job_id)
+    def result(job_id: UUID, request: Request):
+        return ready(request, job_id)
 
     @app.get("/api/jobs/{job_id}/export")
-    def export(job_id: UUID):
-        return PlainTextResponse(ready(job_id)["markdown"], headers={"Content-Disposition": 'attachment; filename="learning-manual.md"'})
+    def export(job_id: UUID, request: Request):
+        return PlainTextResponse(ready(request, job_id)["markdown"], headers={"Content-Disposition": 'attachment; filename="learning-manual.md"'})
 
     @app.post("/api/jobs/{job_id}/cancel")
-    def cancel(job_id: UUID):
-        tasks.get(str(job_id))
-        JobRepository(engine).cancel_owned(workspace_id=tasks.workspace_id, job_id=str(job_id))
-        return summary(tasks.get(str(job_id)))
+    def cancel(job_id: UUID, request: Request):
+        scoped = scoped_tasks(request)
+        require_job_owner(request, scoped.get(str(job_id)))
+        JobRepository(engine).cancel_owned(workspace_id=scoped.workspace_id, job_id=str(job_id))
+        return summary(scoped.get(str(job_id)))
 
     @app.delete("/api/jobs/{job_id}")
-    def remove(job_id: UUID):
-        tasks.begin_delete(str(job_id))
+    def remove(job_id: UUID, request: Request):
+        scoped = scoped_tasks(request)
+        require_job_owner(request, scoped.get(str(job_id)))
+        scoped.begin_delete(str(job_id))
         try:
-            done = tasks.finish_delete(str(job_id))
+            done = scoped.finish_delete(str(job_id))
         except OSError:
             done = False
         return Response(status_code=204) if done else JSONResponse({"status": "deleting"}, status_code=202)

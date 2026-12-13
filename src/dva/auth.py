@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from sqlalchemy.engine import Engine
 
 from dva.adapters.db.accounts import SessionRepository, UserRepository, normalize_email
+from dva.adapters.db.core import WorkspaceRepository
 from dva.adapters.db.auth_repo import AuthTokenRepository, InviteCodeRepository, ThrottleRepository
 from dva.adapters.db.errors import DuplicateEmailError, utcnow
 from dva.security import hash_password, new_token, password_problem, token_hash, verify_password
@@ -107,6 +108,7 @@ class AuthService:
         self.settings = settings
         self.users = UserRepository(engine)
         self.sessions = SessionRepository(engine)
+        self.workspaces = WorkspaceRepository(engine)
         self.invites = InviteCodeRepository(engine)
         self.tokens = AuthTokenRepository(engine)
         self.throttle = ThrottleRepository(engine)
@@ -145,6 +147,7 @@ class AuthService:
             # Compensation: remove the account created moments ago; no data hangs off it.
             self.users.delete(user["id"])
             raise InvalidInvite()
+        self.workspaces.create(owner_user_id=user["id"], name="我的学习空间")
         return user, self._issue_token(user["id"], PURPOSE_VERIFY, self.settings.verify_ttl_seconds)
 
     # --------------------------------------------------------------------- login
@@ -172,6 +175,14 @@ class AuthService:
             expires_at=now + timedelta(seconds=self.settings.session_ttl_seconds),
         )
         return raw, user
+
+    # ----------------------------------------------------------------- workspaces
+    def workspace_for(self, user_id: str) -> dict:
+        """Return the user's default workspace, creating it for pre-existing accounts."""
+        owned = self.workspaces.list_for_owner(owner_user_id=user_id)
+        if owned:
+            return owned[0]
+        return self.workspaces.create(owner_user_id=user_id, name="我的学习空间")
 
     # ------------------------------------------------------------------ sessions
     def authenticate(self, raw_token: str | None) -> dict | None:
