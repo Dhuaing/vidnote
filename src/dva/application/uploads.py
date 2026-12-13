@@ -10,9 +10,11 @@ from dva.models import OcrFrame, Transcript
 
 
 class UploadPipeline:
-    def __init__(self, artifacts, extractor, llm_factory, *, model: str):
+    def __init__(self, artifacts, extractor, llm_factory, *, model: str, usage_hook=None):
         self.artifacts, self.extractor = artifacts, extractor
         self.llm_factory, self.model = llm_factory, model
+        # Hosted: returns a per-call sink bound to the current job's ledger row.
+        self.usage_hook = usage_hook
 
     def stages(self):
         return [("extract", self.extract), ("knowledge", self.knowledge)]
@@ -39,8 +41,11 @@ class UploadPipeline:
         if self.artifacts.has_knowledge(ctx.job):
             return
         data = self.artifacts.extraction(ctx.job)
+        client = self.llm_factory()
+        if self.usage_hook is not None:
+            client.usage_sink = self.usage_hook(ctx.job)
         status, points, _ = extract_points_for_video(
-            self.llm_factory(), {"aweme_id": ctx.job["id"], "description": "", "hashtags": []},
+            client, {"aweme_id": ctx.job["id"], "description": "", "hashtags": []},
             data["full_text"], [OcrFrame.model_validate(o) for o in data["ocr"]],
             sec_uid=ctx.job["id"], model_identity={"model": self.model},
         )

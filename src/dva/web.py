@@ -26,6 +26,7 @@ from dva.adapters.db.upload_tasks import UploadTasks
 from dva.adapters.media.private_store import MAX_UPLOAD_BYTES, TYPES, PrivateMediaStore, UploadRejected
 from dva.auth import AuthError, AuthRateLimited, AuthService, AuthSettings
 from dva.quota import QuotaExceeded, quota_from_environment
+from dva.usage import GlobalBudgetExceeded, usage_from_environment
 from dva.security import constant_time_equals, csrf_token
 
 log = logging.getLogger(__name__)
@@ -58,6 +59,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             or parts.path or parts.query or parts.fragment or parts.username is not None):
         raise ValueError("local upload API requires an exact loopback origin")
     quota = quota_from_environment(engine)
+    usage_ledger_service = usage_from_environment(engine)
     tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)), quota=quota)
     # Allow an inactive owner's already-requested deletions to resume after a
     # restart. Every user-facing API still checks that the owner is active.
@@ -172,6 +174,10 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     @app.exception_handler(QuotaExceeded)
     async def quota_exceeded(request, exc):
         return JSONResponse({"error": {"code": "QUOTA_EXCEEDED", "message": str(exc)}}, status_code=429)
+
+    @app.exception_handler(GlobalBudgetExceeded)
+    async def budget_exceeded(request, exc):
+        return JSONResponse({"error": {"code": "GLOBAL_BUDGET_EXHAUSTED", "message": str(exc)}}, status_code=429)
 
     @app.exception_handler(AuthError)
     async def auth_failure(request, exc):
@@ -337,7 +343,14 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     def usage(request: Request):
         if quota is None:
             raise HTTPException(404, "NOT_FOUND")
-        return quota.summary(workspace_id=scoped_tasks(request).workspace_id)
+        workspace_id = scoped_tasks(request).workspace_id
+        payload = quota.summary(workspace_id=workspace_id)
+        if usage_ledger_service is not None:
+            payload["llm"] = usage_ledger_service.summary(workspace_id=workspace_id)
+            if usage_ledger_service.policy.global_budget_microunits:
+                payload["global_budget_microunits"] = usage_ledger_service.policy.global_budget_microunits
+                payload["global_spent_microunits"] = usage_ledger_service.global_spend()
+        return payload
 
     @app.get("/api/jobs")
     def list_jobs(request: Request):
@@ -358,6 +371,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             raise HTTPException(413, "UPLOAD_TOO_LARGE")
         scoped = scoped_tasks(request)
         await run_in_threadpool(scoped.assert_available)
+        if usage_ledger_service is not None:
+            await run_in_threadpool(usage_ledger_service.ensure_budget)
         temporary, stream = tasks.store.temporary()
         size = 0
         try:

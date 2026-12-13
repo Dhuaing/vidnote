@@ -104,6 +104,8 @@ class LLMClient:
         self.cfg = cfg
         self.o = OpenAI(base_url=cfg.llm_base_url, api_key=api_key or require_llm_key())
         self.mode = mode or probe_and_cache(cfg)
+        # Hosted usage ledger hook: receives one dict per billable call.
+        self.usage_sink = None
 
     def chat_structured(self, msgs: list[dict], schema: dict | None,
                         model: str | None = None, purpose: str = "video",
@@ -131,7 +133,8 @@ class LLMClient:
                     kwargs["response_format"] = {"type": "json_object"}
                 resp = self.o.chat.completions.create(
                     model=model, messages=msgs, temperature=0.2, **kwargs)
-                _record_usage(self.cfg, model, getattr(resp, "usage", None), purpose)
+                _record_usage(self.cfg, model, getattr(resp, "usage", None), purpose,
+                              getattr(self, "usage_sink", None))
                 choice = resp.choices[0]
                 message = choice.message
                 content = message.content
@@ -161,7 +164,23 @@ class LLMClient:
         raise LLMSDKFailed(f"重试 3 次耗尽；最后错误：{last_error}") from last_error
 
 
-def _record_usage(cfg, model: str, usage, purpose: str) -> None:
+def _cost_microunits(cfg, model: str, row: dict) -> int:
+    """同一套三档计价，换算成 1e-6 元；免费档模型记 0。"""
+    if model in _FREE_MODELS:
+        return 0
+    if any((cfg.llm_price_hit, cfg.llm_price_in, cfg.llm_price_out)):
+        p = {"hit": cfg.llm_price_hit or cfg.llm_price_in,
+             "in": cfg.llm_price_in, "out": cfg.llm_price_out}
+    else:
+        p = _PEAK if _is_peak(int(row.get("ts") or 0)) else _OFF
+    hit = int(row.get("cache_hit_tokens") or 0)
+    miss = max(0, int(row.get("prompt_tokens") or 0) - hit)
+    out = int(row.get("completion_tokens") or 0)
+    yuan = hit / 1e6 * p["hit"] + miss / 1e6 * p["in"] + out / 1e6 * p["out"]
+    return int(round(yuan * 1e6))
+
+
+def _record_usage(cfg, model: str, usage, purpose: str, sink=None) -> None:
     """P9/P13 用量记账：逐调用追加 data/cache/llm_usage.jsonl。
 
     只记 token（价格会变，成本换算放读取侧）；usage 缺失（部分兼容端）跳过不记账。
@@ -173,6 +192,12 @@ def _record_usage(cfg, model: str, usage, purpose: str) -> None:
            "prompt_tokens": int(usage.prompt_tokens),
            "cache_hit_tokens": int(getattr(usage, "prompt_cache_hit_tokens", 0) or 0),
            "completion_tokens": int(usage.completion_tokens or 0)}
+    row["cost_microunits"] = _cost_microunits(cfg, model, row)
+    if sink is not None:
+        try:
+            sink(dict(row))
+        except Exception:  # noqa: BLE001 —— 记账失败绝不打断模型主流程
+            log.warning("usage sink 记录失败（不影响主流程）")
     try:
         cfg.paths.cache.mkdir(parents=True, exist_ok=True)
         with (cfg.paths.cache / "llm_usage.jsonl").open("a", encoding="utf-8") as f:

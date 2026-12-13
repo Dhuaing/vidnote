@@ -18,6 +18,7 @@ from dva.application.jobs import JobWorker
 from dva.application.uploads import UploadPipeline
 from dva.config import load_config, read_secret, resolve_database_url
 from dva.quota import QuotaService, quota_from_environment
+from dva.usage import UsageLedgerService, usage_from_environment
 
 log = logging.getLogger(__name__)
 
@@ -36,8 +37,30 @@ def build_worker(engine, *, config_root: Path, media_root: Path):
     # codes here; hosted usage/provider handling is a later adapter task.
     for name in ("dva.llm", "dva.domain.knowledge", "dva.domain.provenance", "httpx", "httpcore", "openai"):
         logging.getLogger(name).disabled = True
+    usage = usage_from_environment(engine)
+
+    def guarded_client():
+        if usage is not None:
+            usage.ensure_budget()
+        return client()
+
+    def usage_hook(job):
+        if usage is None:
+            return None
+
+        def sink(record: dict) -> None:
+            usage.record_llm(
+                workspace_id=job["workspace_id"], job_id=job["id"],
+                provider=cfg.llm_base_url or "platform",
+                model=str(record.get("model") or cfg.llm_model),
+                purpose=str(record.get("purpose") or "video"), record=record,
+            )
+
+        return sink
+
     pipeline = UploadPipeline(
-        artifacts, LocalUploadExtractor(media_root, config_root), client, model=cfg.llm_model)
+        artifacts, LocalUploadExtractor(media_root, config_root), guarded_client,
+        model=cfg.llm_model, usage_hook=usage_hook if usage is not None else None)
     store = JobRepository(engine)
     quota = quota_from_environment(engine)
     if quota is not None:

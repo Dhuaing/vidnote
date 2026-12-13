@@ -150,7 +150,7 @@ def test_learn_reduce_usage_and_db_use_learn_model(cfg, monkeypatch, tmp_path):
     monkeypatch.setenv("DVA_LLM_KEY_LEARN", "learn-key")
     monkeypatch.setattr("openai.OpenAI", fake_openai)
     monkeypatch.setattr("dva.nlp.client._record_usage",
-                        lambda cfg_, model, usage, purpose:
+                        lambda cfg_, model, usage, purpose, *extra, **kwargs:
                         usage_records.append((cfg_.llm_model, model, purpose)))
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
