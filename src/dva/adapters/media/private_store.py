@@ -64,6 +64,17 @@ class PrivateMediaStore:
             if target.exists():
                 shutil.rmtree(target)
 
+    def remove_workspace_tree(self, workspace_id):
+        """Drop every remaining file of a workspace directory (account deletion)."""
+        for base in (self.root, self.root / ".work"):
+            target = base / str(UUID(workspace_id))
+            resolved = target.resolve()
+            if (not resolved.is_relative_to(self.root) or resolved == self.root
+                    or resolved != target or target.is_symlink()):
+                raise UploadRejected("无效的工作区目录")
+            if target.exists():
+                shutil.rmtree(target)
+
     def clear_stale_incoming(self):
         for path in self.incoming.glob("*.part"):
             try:

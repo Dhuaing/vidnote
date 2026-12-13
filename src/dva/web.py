@@ -24,6 +24,7 @@ from dva.adapters.db.core import workspaces
 from dva.adapters.db.errors import ActiveJobExistsError, NotFoundError
 from dva.adapters.db.upload_tasks import UploadTasks
 from dva.adapters.media.private_store import MAX_UPLOAD_BYTES, TYPES, PrivateMediaStore, UploadRejected
+from dva.account import AccountDeletionService, ConfirmationMismatch
 from dva.auth import AuthError, AuthRateLimited, AuthService, AuthSettings
 from dva.quota import QuotaExceeded, quota_from_environment
 from dva.usage import GlobalBudgetExceeded, usage_from_environment
@@ -61,6 +62,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     quota = quota_from_environment(engine)
     usage_ledger_service = usage_from_environment(engine)
     tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)), quota=quota)
+    account_service = AccountDeletionService(engine, tasks.store)
     # Allow an inactive owner's already-requested deletions to resume after a
     # restart. Every user-facing API still checks that the owner is active.
     with engine.connect() as conn:
@@ -194,6 +196,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             "UPLOAD_TOO_LARGE": "文件超过 200MB", "RESULT_NOT_READY": "结果尚未就绪",
             "UPLOAD_TIMEOUT": "上传超时，请重试", "UPLOAD_DISCONNECTED": "上传连接已中断",
             "INVALID_HEADERS": "上传参数无效", "REQUEST_FAILED": "服务暂不可用，请稍后重试",
+            "CONFIRMATION_MISMATCH": "请完整输入账号邮箱以确认删除",
         }.get(str(exc.detail), "请求未完成")}}, status_code=exc.status_code)
 
     @app.exception_handler(RequestValidationError)
@@ -308,6 +311,21 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             if dev_token:
                 body["dev_token"] = dev_token
             return body
+
+        @app.delete("/api/account")
+        async def delete_account(request: Request):
+            data = await _payload(request)
+            try:
+                result = await run_in_threadpool(
+                    account_service.delete,
+                    user=request.state.user,
+                    confirm_email=str(data.get("confirm_email", "")),
+                )
+            except ConfirmationMismatch:
+                raise HTTPException(400, "CONFIRMATION_MISMATCH")
+            response = JSONResponse({"message": "账号与全部数据已删除", **result})
+            response.delete_cookie(AUTH_COOKIE, path="/")
+            return response
 
         @app.post("/api/auth/reset-password")
         async def auth_reset_password(request: Request):
