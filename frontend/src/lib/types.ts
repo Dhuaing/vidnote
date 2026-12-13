@@ -11,9 +11,11 @@ export interface SessionInfo {
   mode: 'selfhosted' | 'hosted';
   model_provider: string;
   user: UserInfo | null;
+  workspace?: { id: string; name: string } | null;
   capabilities: {
     accounts: boolean;
     usage: boolean;
+    delete_account?: boolean;
   };
   demo?: boolean;
 }
@@ -59,7 +61,17 @@ export interface UsageInfo {
   used_minutes: number;
   limit_minutes: number;
   period: string;
+  remaining_minutes?: number;
   records: UsageRecord[];
+  llm?: {
+    llm_calls: number;
+    input_tokens: number;
+    cached_tokens: number;
+    output_tokens: number;
+    cost_microunits: number;
+  };
+  global_budget_microunits?: number;
+  global_spent_microunits?: number;
 }
 
 export type ThemePreference = 'system' | 'light' | 'dark';
@@ -87,12 +99,11 @@ export interface DvaApi {
     signal?: AbortSignal,
   ): Promise<JobItem>;
   login(fields: { email: string; password: string }): Promise<SessionInfo>;
-  register(fields: { email: string; password: string; invite_code: string }): Promise<{ email: string; needs_verification?: boolean }>;
-  forgot(fields: { email: string }): Promise<{ email: string }>;
-  reset(fields: { token: string; password: string }): Promise<{ ok: boolean }>;
+  register(fields: { email: string; password: string; invite_code: string }): Promise<{ message?: string; dev_token?: string }>;
+  forgot(fields: { email: string }): Promise<{ message?: string; dev_token?: string }>;
+  reset(fields: { token: string; password: string }): Promise<{ message?: string }>;
   verify(fields: { token: string }): Promise<SessionInfo>;
-  resend(): Promise<{ ok: boolean }>;
-  logout(): Promise<null>;
+  logout(): Promise<SessionInfo>;
   usage(signal?: AbortSignal): Promise<UsageInfo>;
   deleteAccount(confirmation: string): Promise<null>;
 }

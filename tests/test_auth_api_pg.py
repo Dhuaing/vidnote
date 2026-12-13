@@ -63,6 +63,15 @@ def register(hosted, *, code=None, email=None, password="correct-horse-1"):
     return post(hosted, "/api/auth/register", {"invite_code": code, "email": email, "password": password}), email
 
 
+def test_session_bootstrap_is_anonymous_without_cookie(hosted):
+    body = hosted["client"].get("/api/session").json()
+    assert body["mode"] == "hosted"
+    assert body["user"] is None
+    assert body["workspace"] is None
+    assert body["capabilities"]["accounts"] is True
+    assert "csrf_token" not in body
+
+
 def test_register_requires_a_valid_single_use_invite(hosted):
     rejected, email = register(hosted, code="not-a-real-code")
     assert rejected.status_code == 400
@@ -119,7 +128,8 @@ def test_login_cookie_attributes_and_session_payload(hosted):
     assert session["capabilities"]["accounts"] is True
 
     hosted["client"].cookies.clear()
-    assert hosted["client"].get("/api/session").status_code == 401
+    # The bootstrap endpoint stays 200 for anonymous callers so the SPA can render login.
+    assert hosted["client"].get("/api/session").json()["user"] is None
 
 
 def test_mutations_require_matching_origin_and_csrf(hosted):
@@ -142,7 +152,7 @@ def test_mutations_require_matching_origin_and_csrf(hosted):
         "/api/auth/logout", headers={"Origin": ORIGIN, "X-CSRF-Token": csrf}
     )
     assert ok.status_code == 200
-    assert hosted["client"].get("/api/session").status_code == 401
+    assert hosted["client"].get("/api/session").json()["user"] is None
 
 
 def test_login_is_rate_limited_after_repeated_failures(hosted):
@@ -168,7 +178,7 @@ def test_expired_session_is_rejected(hosted):
         expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
     )
     hosted["client"].cookies.set("dva_session", raw)
-    assert hosted["client"].get("/api/session").status_code == 401
+    assert hosted["client"].get("/api/session").json()["user"] is None
 
 
 def test_email_verification_token_is_single_use(hosted):
@@ -197,7 +207,7 @@ def test_password_reset_rotates_credentials_and_revokes_sessions(hosted):
     reset = post(hosted, "/api/auth/reset-password", {"token": token, "password": "new-password-2"})
     assert reset.status_code == 200, reset.text
 
-    assert hosted["client"].get("/api/session").status_code == 401
+    assert hosted["client"].get("/api/session").json()["user"] is None
     old_login = post(hosted, "/api/auth/login", {"email": email, "password": "old-password-1"})
     assert old_login.status_code == 401
     new_login = post(hosted, "/api/auth/login", {"email": email, "password": "new-password-2"})

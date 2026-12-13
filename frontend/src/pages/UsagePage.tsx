@@ -65,6 +65,30 @@ export function UsagePage({ api, session }: UsagePageProps) {
             <span>/ {usage.limit_minutes} 分钟</span>
           </p>
           <progress max={usage.limit_minutes} value={usage.used_minutes} />
+          {typeof usage.remaining_minutes === 'number' && (
+            <p className="muted small">剩余 {usage.remaining_minutes} 分钟；删除笔记不会退还已处理时长。</p>
+          )}
+          {usage.llm && (
+            <dl className="settings-details">
+              <dt>模型调用</dt>
+              <dd>
+                {usage.llm.llm_calls} 次 · 输入 {usage.llm.input_tokens} / 输出{' '}
+                {usage.llm.output_tokens} tokens
+              </dd>
+              <dt>模型成本估算</dt>
+              <dd>¥{(usage.llm.cost_microunits / 1_000_000).toFixed(4)}（本地估算，非账单）</dd>
+              {typeof usage.global_budget_microunits === 'number' &&
+                usage.global_budget_microunits > 0 && (
+                  <>
+                    <dt>全站月度预算</dt>
+                    <dd>
+                      已用 ¥{(Number(usage.global_spent_microunits || 0) / 1_000_000).toFixed(2)} / ¥
+                      {(usage.global_budget_microunits / 1_000_000).toFixed(2)}
+                    </dd>
+                  </>
+                )}
+            </dl>
+          )}
           <div className="table-scroll">
             <table>
               <thead>
@@ -76,6 +100,13 @@ export function UsagePage({ api, session }: UsagePageProps) {
                 </tr>
               </thead>
               <tbody>
+                {usage.records.length === 0 && (
+                  <tr>
+                    <td colSpan={4} className="muted">
+                      暂无按任务的额度明细；账本按自然月汇总。
+                    </td>
+                  </tr>
+                )}
                 {usage.records.map((rec, idx) => (
                   <tr key={`${rec.date}-${idx}`}>
                     <td className="mono">{rec.date}</td>

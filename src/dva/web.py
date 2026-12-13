@@ -35,6 +35,8 @@ ASSETS = Path(__file__).with_name("static") / "upload"
 COOKIE = "dva_local_session"
 AUTH_COOKIE = "dva_session"
 PUBLIC_AUTH_PATHS = frozenset({
+    # The SPA bootstraps from this endpoint; anonymous callers get mode + capabilities.
+    "/api/session",
     "/api/auth/register",
     "/api/auth/login",
     "/api/auth/verify-email",
@@ -127,15 +129,15 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                     return reject(400, "INVALID_PARAMETERS", "请求参数无效")
                 token = request.cookies.get(AUTH_COOKIE, "")
                 public = request.url.path in PUBLIC_AUTH_PATHS
-                if not public:
-                    user = await run_in_threadpool(hosted_auth.authenticate, token)
-                    if user is None:
-                        return reject(401, "SESSION_REQUIRED", "请先登录学习空间")
+                user = await run_in_threadpool(hosted_auth.authenticate, token)
+                if user is not None:
                     workspace = await run_in_threadpool(hosted_auth.workspace_for, user["id"])
                     request.state.user = user
                     request.state.session_token = token
                     request.state.workspace_id = workspace["id"]
                     request.state.workspace = workspace
+                elif not public:
+                    return reject(401, "SESSION_REQUIRED", "请先登录学习空间")
                 if request.method not in ("GET", "HEAD", "OPTIONS"):
                     if incoming_origin != origin:
                         return reject(403, "INVALID_ORIGIN", "请求来源无效")
@@ -340,11 +342,20 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     @app.get("/api/session")
     def local_session(request: Request):
         if hosted_auth is not None:
-            user = request.state.user
+            user = getattr(request.state, "user", None)
+            if user is None:
+                return {
+                    "mode": "hosted",
+                    "model_provider": "平台模型服务",
+                    "user": None,
+                    "workspace": None,
+                    "capabilities": {"accounts": True, "usage": True, "delete_account": True},
+                }
             token = request.state.session_token
             workspace = request.state.workspace
             return {
                 "mode": "hosted",
+                "model_provider": "平台模型服务",
                 "user": {
                     "id": user["id"],
                     "email": user["email"],

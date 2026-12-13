@@ -212,18 +212,18 @@ export class DemoApi implements DvaApi {
     await wait();
     if (invite_code !== 'DVA-DEMO') throw new ApiError('演示邀请码为 DVA-DEMO。', 422);
     this.pendingEmail = email;
-    return { email, needs_verification: true };
+    return { message: '演示注册成功，请完成邮箱验证。', dev_token: 'demo-verify-token' };
   }
 
-  async forgot({ email }: { email: string }) {
+  async forgot(_fields: { email: string }) {
     await wait();
-    return { email };
+    return { message: '演示：如果该邮箱已注册，重置说明已生成。', dev_token: 'demo-reset-token' };
   }
 
   async reset({ token }: { token: string; password: string }) {
     await wait();
     if (!token) throw new ApiError('请使用有效的重置链接。', 422);
-    return { ok: true };
+    return { message: '演示密码已更新，请重新登录。' };
   }
 
   async verify({ token }: { token: string }): Promise<SessionInfo> {
@@ -240,10 +240,10 @@ export class DemoApi implements DvaApi {
     return { ok: true };
   }
 
-  async logout(): Promise<null> {
+  async logout(): Promise<SessionInfo> {
     await wait();
     this.user = null;
-    return null;
+    return this.session();
   }
 
   async usage(signal?: AbortSignal): Promise<UsageInfo> {
@@ -252,6 +252,7 @@ export class DemoApi implements DvaApi {
       used_minutes: 42,
       limit_minutes: 120,
       period: '本月',
+      remaining_minutes: 78,
       records: [
         { date: '12月08日', title: '工作流程与问题复盘', minutes: 18, status: '已完成' },
         { date: '12月07日', title: '客户反馈与改进动作', minutes: 24, status: '已完成' },

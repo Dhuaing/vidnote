@@ -66,17 +66,19 @@ export class HttpApi implements DvaApi {
 
   async session(): Promise<SessionInfo> {
     const data = await this.request<Partial<SessionInfo>>('/api/session');
+    const mode = data.mode === 'hosted' ? 'hosted' : 'selfhosted';
     this.csrf = data.csrf_token || '';
-    if (!this.csrf) {
+    if (mode === 'selfhosted' && !this.csrf) {
       throw new ApiError('会话信息尚未就绪，请刷新页面。', 502, 'INVALID_RESPONSE');
     }
     return {
-      mode: 'selfhosted',
-      model_provider: '已配置的模型服务',
-      user: null,
-      capabilities: { accounts: false, usage: false },
-      ...data,
       csrf_token: this.csrf,
+      mode,
+      model_provider: data.model_provider || '已配置的模型服务',
+      user: data.user ?? null,
+      workspace: data.workspace ?? null,
+      capabilities: data.capabilities ?? { accounts: false, usage: false },
+      demo: data.demo,
     };
   }
 
@@ -127,35 +129,50 @@ export class HttpApi implements DvaApi {
     });
   }
 
-  login(fields: { email: string; password: string }): Promise<SessionInfo> {
-    return this.post('/api/auth/login', fields);
+  async login(fields: { email: string; password: string }): Promise<SessionInfo> {
+    const data = await this.post<{ csrf_token?: string }>('/api/auth/login', fields);
+    if (data?.csrf_token) this.csrf = data.csrf_token;
+    return this.session();
   }
   register(fields: { email: string; password: string; invite_code: string }) {
-    return this.post<{ email: string; needs_verification?: boolean }>('/api/auth/register', fields);
+    return this.post<{ message?: string; dev_token?: string }>('/api/auth/register', fields);
   }
   forgot(fields: { email: string }) {
-    return this.post<{ email: string }>('/api/auth/forgot-password', fields);
+    return this.post<{ message?: string; dev_token?: string }>('/api/auth/request-reset', fields);
   }
   reset(fields: { token: string; password: string }) {
-    return this.post<{ ok: boolean }>('/api/auth/reset-password', fields);
+    return this.post<{ message?: string }>('/api/auth/reset-password', fields);
   }
-  verify(fields: { token: string }): Promise<SessionInfo> {
-    return this.post('/api/auth/verify-email', fields);
+  async verify(fields: { token: string }): Promise<SessionInfo> {
+    await this.post<{ message?: string }>('/api/auth/verify-email', fields);
+    return this.session();
   }
-  resend() {
-    return this.post<{ ok: boolean }>('/api/auth/resend-verification', {});
+  async logout(): Promise<SessionInfo> {
+    await this.post<{ message?: string }>('/api/auth/logout', {});
+    this.csrf = '';
+    return this.session();
   }
-  logout(): Promise<null> {
-    return this.post('/api/auth/logout', {});
-  }
-  usage(signal?: AbortSignal): Promise<UsageInfo> {
-    return this.request<UsageInfo>('/api/usage', { signal });
+  async usage(signal?: AbortSignal): Promise<UsageInfo> {
+    const data = await this.request<Partial<UsageInfo>>('/api/usage', { signal });
+    if (typeof data.used_minutes !== 'number' || typeof data.limit_minutes !== 'number') {
+      throw new ApiError('服务返回的额度数据格式不正确，请重试。', 502, 'INVALID_RESPONSE');
+    }
+    return {
+      used_minutes: data.used_minutes,
+      limit_minutes: data.limit_minutes,
+      period: data.period || '本月',
+      remaining_minutes: data.remaining_minutes,
+      records: Array.isArray(data.records) ? data.records : [],
+      llm: data.llm,
+      global_budget_microunits: data.global_budget_microunits,
+      global_spent_microunits: data.global_spent_microunits,
+    };
   }
   deleteAccount(confirmation: string): Promise<null> {
     return this.request<null>('/api/account', {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ confirmation }),
+      body: JSON.stringify({ confirm_email: confirmation }),
     });
   }
 

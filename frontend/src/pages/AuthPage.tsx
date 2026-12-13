@@ -31,6 +31,7 @@ export function AuthPage({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [doneMessage, setDoneMessage] = useState('');
+  const [doneHref, setDoneHref] = useState('');
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -43,19 +44,34 @@ export function AuthPage({
         onNavigate('/overview');
         onNotify('已进入学习空间。');
       } else if (route === 'register') {
-        await api.register({ email: email.trim(), password, invite_code: inviteCode.trim() });
-        setDoneMessage('注册申请已提交，请查收验证邮件或前往邮箱验证页完成激活。');
+        const result = await api.register({
+          email: email.trim(),
+          password,
+          invite_code: inviteCode.trim(),
+        });
+        setDoneMessage(result.message || '注册成功，请完成邮箱验证后登录。');
+        if (result.dev_token) {
+          // 邮件服务尚未接入（内测）：把一次性验证令牌直接交给用户。
+          setDoneHref(`#/verify?token=${encodeURIComponent(result.dev_token)}`);
+        }
       } else if (route === 'forgot') {
-        await api.forgot({ email: email.trim() });
-        setDoneMessage('如果该邮箱已注册，重置说明已发送。');
+        const result = await api.forgot({ email: email.trim() });
+        setDoneMessage(result.message || '如果该邮箱已注册，重置说明已发送。');
+        if (result.dev_token) {
+          setDoneHref(`#/reset?token=${encodeURIComponent(result.dev_token)}`);
+        }
       } else if (route === 'reset') {
-        await api.reset({ token: token.trim(), password });
-        setDoneMessage('密码已更新，现在可以返回登录。');
+        const result = await api.reset({ token: token.trim(), password });
+        setDoneMessage(result.message || '密码已更新，现在可以返回登录。');
       } else if (route === 'verify') {
         const session = await api.verify({ token: token.trim() });
         await onSession(session);
-        onNavigate('/overview');
-        onNotify('邮箱验证完成。');
+        if (session.user) {
+          onNavigate('/overview');
+          onNotify('邮箱验证完成。');
+        } else {
+          setDoneMessage('邮箱验证完成，请登录学习空间。');
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : '操作未完成，请重试。');
@@ -97,6 +113,11 @@ export function AuthPage({
           <div className="auth-success">
             <Icon name="check" />
             <p>{doneMessage}</p>
+            {doneHref && (
+              <a className="button full-width" href={doneHref}>
+                继续下一步
+              </a>
+            )}
             <a className="button primary full-width" href="#/login">
               返回登录
             </a>
@@ -153,11 +174,11 @@ export function AuthPage({
                     id="auth-password"
                     type={showPwd ? 'text' : 'password'}
                     required
-                    minLength={8}
+                    minLength={route === 'login' ? 1 : 10}
                     autoComplete={route === 'login' ? 'current-password' : 'new-password'}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="至少 8 位字符"
+                    placeholder="至少 10 位，含字母与数字"
                   />
                   <button
                     type="button"

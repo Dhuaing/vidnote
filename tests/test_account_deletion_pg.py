@@ -130,7 +130,7 @@ def test_account_deletion_removes_every_row_and_file(space):
         assert email_buckets == 0
     assert not workspace_dir.exists()
 
-    assert client.get("/api/session").status_code == 401
+    assert client.get("/api/session").json()["user"] is None
     assert client.post("/api/auth/login",
                        json={"email": space["email"], "password": "correct-horse-1"},
                        headers={"Origin": ORIGIN}).status_code == 401
