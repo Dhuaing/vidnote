@@ -146,8 +146,12 @@ def test_upload_worker_result_export_and_full_delete(space):
     (leftover / "audio.wav").write_bytes(b"private intermediate")
     assert client.delete(f"/api/jobs/{jid}", headers=headers).status_code == 204
     with engine.connect() as conn:
-        for table in (analysis_jobs, media_objects, bloggers, videos, transcripts, ocr_frames, knowledge_points, knowledge_point_sources, usage_ledger):
+        for table in (analysis_jobs, media_objects, bloggers, videos, transcripts, ocr_frames, knowledge_points, knowledge_point_sources):
             assert conn.execute(select(func.count()).select_from(table)).scalar_one() == 0, table.name
+        # The usage ledger deliberately survives deletion (no quota refund); the
+        # job link is cleared instead of cascading the billed rows away.
+        ledger = conn.execute(select(usage_ledger)).mappings().all()
+        assert len(ledger) == 1 and ledger[0]["job_id"] is None
     assert not list(root.rglob("*.mp4"))
     assert not list(root.rglob("*.wav"))
 

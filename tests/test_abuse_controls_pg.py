@@ -22,9 +22,11 @@ from dva.adapters.db import (
     create_schema,
     make_postgres_engine,
 )
-from dva.adapters.db.core import analysis_jobs, service_flags
+from dva.adapters.db.core import analysis_jobs, job_admissions, media_objects, service_flags, usage_ledger
 from dva.auth import AuthService, AuthSettings
 from dva.auth import InvalidInvite
+from dva.quota import QuotaPolicy, QuotaService
+from dva.usage import UsageLedgerService, UsagePolicy
 from dva.web import create_app
 from dva.worker import PauseAwareStore
 
@@ -109,6 +111,7 @@ def spaces(tmp_path, monkeypatch):
             "user_id": session["user"]["id"],
             "guard": abuse_from_environment(engine),
             "schema": name,
+            "app": app,
         }
 
     yield build
@@ -270,8 +273,8 @@ def test_daily_media_minutes_cap(spaces):
 
 
 def test_monthly_quota_rejection_carries_details(spaces):
-    space = spaces(DVA_QUOTA_MONTHLY_MINUTES="1", DVA_QUOTA_RESERVE_MINUTES="1",
-                   DVA_MAX_ACTIVE_JOBS="2")
+    # One slot: a 1-minute month only fits a single 1-minute reservation.
+    space = spaces(DVA_QUOTA_MONTHLY_MINUTES="1", DVA_QUOTA_RESERVE_MINUTES="1")
     assert upload(space).status_code == 202
     blocked = upload(space)
     assert blocked.status_code == 429
@@ -361,6 +364,121 @@ def test_pause_does_not_release_existing_reservations(spaces):
     usage = space["client"].get("/api/usage").json()
     assert usage["active_jobs"]["active"] == 1
     assert usage["used_minutes"] == 1.0  # the reservation is still held
+
+
+# ------------------------------------- deletion must never refund caps/budget
+def test_deleting_a_settled_job_does_not_refund_quota(spaces):
+    space = spaces(
+        DVA_QUOTA_MONTHLY_MINUTES="1",
+        DVA_QUOTA_RESERVE_MINUTES="1",
+    )
+    client = space["client"]
+    job_id = upload(space).json()["id"]
+    QuotaService(space["engine"], QuotaPolicy(monthly_minutes=1, reserve_minutes=1)).settle_job(
+        workspace_id=space["workspace_id"], job_id=job_id,
+        status="succeeded", media_seconds=60,
+    )
+
+    assert client.delete(f"/api/jobs/{job_id}", headers=headers(client)).status_code == 204
+
+    usage = client.get("/api/usage").json()
+    assert usage["used_minutes"] == 1.0  # deleting the note does not refund it
+    with space["engine"].connect() as conn:
+        row = conn.execute(
+            select(usage_ledger).where(usage_ledger.c.request_key == f"quota:{job_id}")
+        ).mappings().one()
+    assert row["job_id"] is None and row["state"] == "settled" and row["billed_quantity"] == 60
+
+    blocked = upload(space)
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "QUOTA_EXCEEDED"
+
+
+def test_deleting_a_job_does_not_reset_daily_job_limit(spaces):
+    space = spaces(DVA_DAILY_JOB_LIMIT="1", DVA_MAX_ACTIVE_JOBS="2")
+    client = space["client"]
+    job_id = upload(space).json()["id"]
+    assert client.delete(f"/api/jobs/{job_id}", headers=headers(client)).status_code == 204
+
+    with space["engine"].connect() as conn:
+        admissions = conn.execute(select(job_admissions)).mappings().all()
+    assert len(admissions) == 1
+    assert admissions[0]["job_id"] is None  # task gone, admission history kept
+
+    blocked = upload(space)
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "DAILY_JOB_LIMIT_EXCEEDED"
+
+
+def test_deleting_a_job_does_not_reset_site_budget(spaces):
+    space = spaces(DVA_GLOBAL_BUDGET_MICROUNITS="1000", DVA_MAX_ACTIVE_JOBS="2")
+    client = space["client"]
+    job_id = upload(space).json()["id"]
+    UsageLedgerService(
+        space["engine"], UsagePolicy(global_budget_microunits=1000)
+    ).record_llm(
+        workspace_id=space["workspace_id"], job_id=job_id, provider="p", model="m",
+        purpose="video", record={"cost_microunits": 1000},
+    )
+
+    assert client.delete(f"/api/jobs/{job_id}", headers=headers(client)).status_code == 204
+
+    service = UsageLedgerService(
+        space["engine"], UsagePolicy(global_budget_microunits=1000)
+    )
+    assert service.global_spend() == 1000
+    blocked = upload(space)
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "GLOBAL_BUDGET_EXHAUSTED"
+
+
+# ------------------------------------------ daily media cap vs monthly reserve
+def test_daily_media_cap_is_clamped_against_default_reserve(spaces):
+    space = spaces(
+        DVA_DAILY_MEDIA_MINUTES="60",
+        DVA_QUOTA_MONTHLY_MINUTES="600",
+        DVA_QUOTA_RESERVE_MINUTES="120",
+        DVA_MAX_ACTIVE_JOBS="2",
+    )
+    # Previously 0 + 120min reserve > 60min daily cap rejected every upload.
+    assert upload(space).status_code == 202
+    blocked = upload(space)
+    assert blocked.status_code == 429
+    assert blocked.json()["error"]["code"] == "DAILY_MEDIA_LIMIT_EXCEEDED"
+
+
+def test_incoherent_slot_quota_configuration_fails_startup(spaces):
+    with pytest.raises(ValueError, match="DVA_QUOTA_MONTHLY_MINUTES"):
+        spaces(
+            DVA_MAX_ACTIVE_JOBS="2",
+            DVA_QUOTA_RESERVE_MINUTES="120",
+            DVA_QUOTA_MONTHLY_MINUTES="120",
+        )
+
+
+# ------------------------------------- hosted cleanup must sweep all tenants
+def test_hosted_cleanup_sweeps_non_bootstrap_workspaces(spaces):
+    space = spaces(DVA_MAX_ACTIVE_JOBS="2")
+    client = space["client"]
+    job_id = upload(space).json()["id"]
+    lease = datetime.now(timezone.utc) + timedelta(seconds=60)
+    assert JobRepository(space["engine"]).claim_next(lease_until=lease) is not None
+
+    # Deleting a running job leaves a tombstone protected by the stop grace.
+    assert client.delete(f"/api/jobs/{job_id}", headers=headers(client)).status_code == 202
+    with space["engine"].begin() as conn:
+        conn.execute(
+            update(analysis_jobs).where(analysis_jobs.c.id == job_id)
+            .values(lease_until=datetime.now(timezone.utc) - timedelta(seconds=1))
+        )
+
+    # The bootstrap instance's sweep must find the user workspace, not just its own.
+    space["app"].state.tasks.maintain_hosted()
+    assert client.get(f"/api/jobs/{job_id}").status_code == 404
+    with space["engine"].connect() as conn:
+        assert conn.execute(
+            select(media_objects).where(media_objects.c.job_id == job_id)
+        ).first() is None
 
 
 # -------------------------------------------------------------------- ops CLI

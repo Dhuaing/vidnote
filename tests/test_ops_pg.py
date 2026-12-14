@@ -228,6 +228,20 @@ def test_cost_split_without_asr_price_stays_unknown(ops_spaces):
     assert report["metrics"]["cost"]["asr"]["cost_microunits"] is None
 
 
+def test_auth_hotness_uses_login_limits_not_the_alert_threshold(ops_spaces):
+    space = ops_spaces()
+    report = OpsService(space["engine"], _policy(auth_attacks_warn=0)).report(now=space["now"])
+    auth = report["metrics"]["auth"]
+    # email 6 >= 5 and ip 30 >= 20 are hot; the attempts=2 email bucket is not.
+    assert auth["throttled_email_buckets"] == 1
+    assert auth["throttled_ip_buckets"] == 1
+    assert "AUTH_THROTTLE_HOT" not in {alert["code"] for alert in report["alerts"]}
+
+    report = OpsService(space["engine"], _policy(auth_attacks_warn=1)).report(now=space["now"])
+    assert report["metrics"]["auth"]["throttled_email_buckets"] == 1
+    assert "AUTH_THROTTLE_HOT" in {alert["code"] for alert in report["alerts"]}
+
+
 def test_ops_endpoint_requires_token_and_never_leaks_identity(ops_spaces):
     space = ops_spaces()
     client = space["client"]

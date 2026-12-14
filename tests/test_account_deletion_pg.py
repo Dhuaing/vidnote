@@ -16,7 +16,10 @@ from dva.adapters.db import (
     create_schema,
     make_postgres_engine,
 )
-from dva.adapters.db.core import analysis_jobs, auth_throttle, media_objects, sessions, users, workspaces
+from dva.adapters.db.core import (
+    analysis_jobs, auth_throttle, job_admissions, media_objects, sessions, usage_ledger,
+    users, workspaces,
+)
 from dva.adapters.db.job_artifacts import UploadArtifacts
 from dva.adapters.db.upload_tasks import UploadTasks
 from dva.adapters.media.private_store import PrivateMediaStore
@@ -117,7 +120,8 @@ def test_account_deletion_removes_every_row_and_file(space):
     assert response.json()["deleted_jobs"] == 1
 
     with space["engine"].connect() as conn:
-        for table in (analysis_jobs, media_objects, workspaces, sessions, users):
+        for table in (analysis_jobs, media_objects, usage_ledger, job_admissions,
+                      workspaces, sessions, users):
             remaining = conn.execute(select(func.count()).select_from(table)).scalar_one()
             # The fixture's bootstrap owner/workspace belong to another user and must survive.
             survivors = 1 if table in (workspaces, users) else 0

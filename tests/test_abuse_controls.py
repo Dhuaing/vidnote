@@ -14,6 +14,7 @@ from dva.abuse import (
     MonthlyJobLimitExceeded,
     SubmissionsPaused,
     abuse_from_environment,
+    ensure_policy_coherence,
     next_day_start,
     next_month_start,
     paused_from_environment,
@@ -47,6 +48,18 @@ def test_policy_rejects_invalid_slots_and_negative_limits() -> None:
     for field in ("daily_media_minutes", "daily_job_limit", "monthly_job_limit"):
         with pytest.raises(ValueError, match=field):
             AbusePolicy(**{field: -1})
+
+
+def test_slot_quota_coherence() -> None:
+    # Defaults: one slot × 120-minute reservation fits a 120-minute month.
+    ensure_policy_coherence(monthly_minutes=120, reserve_minutes=120, max_active_jobs=1)
+    ensure_policy_coherence(monthly_minutes=120, reserve_minutes=60, max_active_jobs=2)
+    ensure_policy_coherence(monthly_minutes=None, reserve_minutes=5, max_active_jobs=9)
+
+    with pytest.raises(ValueError, match="DVA_QUOTA_MONTHLY_MINUTES"):
+        ensure_policy_coherence(monthly_minutes=120, reserve_minutes=120, max_active_jobs=2)
+    with pytest.raises(ValueError, match="DVA_QUOTA_MONTHLY_MINUTES"):
+        ensure_policy_coherence(monthly_minutes=600, reserve_minutes=400, max_active_jobs=2)
 
 
 def test_environment_defaults_are_self_hosted_safe(monkeypatch) -> None:

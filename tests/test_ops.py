@@ -86,11 +86,25 @@ def test_policy_rejects_invalid_values() -> None:
 
 def test_ops_token_requires_configured_strong_value(monkeypatch) -> None:
     monkeypatch.delenv("DVA_OPS_TOKEN", raising=False)
+    monkeypatch.delenv("DVA_OPS_TOKEN_FILE", raising=False)
     assert ops_token_from_environment() == ""
     monkeypatch.setenv("DVA_OPS_TOKEN", "short")
-    assert ops_token_from_environment() == ""
+    with pytest.raises(ValueError, match="DVA_OPS_TOKEN"):
+        ops_token_from_environment()
     monkeypatch.setenv("DVA_OPS_TOKEN", "ops-token-0123456789-abcdef")
     assert ops_token_from_environment() == "ops-token-0123456789-abcdef"
+
+
+def test_ops_token_supports_docker_secret_file(monkeypatch, tmp_path) -> None:
+    secret = tmp_path / "ops_token"
+    secret.write_text("file-token-0123456789-abcdef\n", encoding="utf-8")
+    monkeypatch.delenv("DVA_OPS_TOKEN", raising=False)
+    monkeypatch.setenv("DVA_OPS_TOKEN_FILE", str(secret))
+    assert ops_token_from_environment() == "file-token-0123456789-abcdef"
+
+    monkeypatch.setenv("DVA_OPS_TOKEN", "also-configured-0123456789")
+    with pytest.raises(ValueError, match="DVA_OPS_TOKEN"):
+        ops_token_from_environment()
 
 
 def test_healthy_snapshot_has_no_alerts() -> None:
@@ -134,6 +148,16 @@ def test_auth_throttle_alert_counts_email_and_ip_buckets() -> None:
     metrics = base_metrics()
     metrics["auth"].update({"throttled_email_buckets": 2, "throttled_ip_buckets": 3})
     found = alerts(metrics, OpsPolicy(auth_attacks_warn=5))
+    assert [alert["code"] for alert in found] == ["AUTH_THROTTLE_HOT"]
+    assert found[0]["value"] == 5
+
+
+def test_auth_warn_zero_only_disables_the_alert_not_bucket_counting() -> None:
+    metrics = base_metrics()
+    metrics["auth"].update({"throttled_email_buckets": 2, "throttled_ip_buckets": 3})
+    assert alerts(metrics, OpsPolicy(auth_attacks_warn=0)) == []
+
+    found = alerts(metrics, OpsPolicy(auth_attacks_warn=1))
     assert [alert["code"] for alert in found] == ["AUTH_THROTTLE_HOT"]
     assert found[0]["value"] == 5
 

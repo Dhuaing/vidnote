@@ -72,3 +72,43 @@ def test_downgrade_empties_schema_and_upgrade_recovers(fresh_schema) -> None:
 def test_create_schema_runs_the_migration_path(fresh_schema) -> None:
     create_schema(fresh_schema)
     assert current_revision(fresh_schema) == HEAD
+
+
+def test_0003_backfills_redeemed_invites_and_0004_keeps_them_exhausted(fresh_schema) -> None:
+    """A code redeemed before the upgrade must not be re-activated by the upgrade."""
+    from uuid import uuid4
+
+    upgrade_database(fresh_schema, "0002")
+    user_id = str(uuid4())
+    with fresh_schema.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (id, email, password_hash, status, created_at) "
+                "VALUES (:id, :email, '!', 'active', now())"
+            ),
+            {"id": user_id, "email": "legacy-invite@example.com"},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO invite_codes "
+                "(id, code_hash, note, created_at, used_at, used_by_user_id) "
+                "VALUES (gen_random_uuid(), :hash, '', now(), now(), :uid)"
+            ),
+            {"hash": b"legacy-invite-hash".ljust(32, b"0"), "uid": user_id},
+        )
+
+    upgrade_database(fresh_schema)
+    with fresh_schema.connect() as conn:
+        row = conn.execute(
+            text("SELECT max_uses, uses FROM invite_codes")
+        ).mappings().one()
+        assert row["max_uses"] == 1
+        assert row["uses"] == 1
+        # The new consume predicate (`uses < max_uses`) therefore refuses a replay.
+        replay = conn.execute(
+            text(
+                "UPDATE invite_codes SET uses = uses + 1 "
+                "WHERE uses < max_uses RETURNING uses"
+            )
+        ).one_or_none()
+        assert replay is None
