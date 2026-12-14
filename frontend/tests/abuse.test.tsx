@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { NewAnalysisPage } from '../src/pages/NewAnalysisPage';
+import { OverviewPage } from '../src/pages/OverviewPage';
 import { UsagePage } from '../src/pages/UsagePage';
+import { withResetHint } from '../src/hooks/useUpload';
 import type { DvaApi, SessionInfo, UsageInfo } from '../src/lib/types';
 
 function session(paused: boolean): SessionInfo {
@@ -82,5 +84,48 @@ describe('暂停时的新建分析入口', () => {
     render(<NewAnalysisPage session={session(false)} {...baseProps} />);
 
     expect(screen.queryByText(/平台已暂停接收新任务/)).not.toBeInTheDocument();
+  });
+});
+
+describe('暂停时首页快速投递入口', () => {
+  const baseProps = {
+    jobs: [],
+    jobsState: 'ready' as const,
+    file: null,
+    fileProblem: '',
+    uploadBusy: false,
+    upload: { percent: 0, phase: 'idle' as const },
+    onChooseFile: vi.fn(),
+    onStartUpload: vi.fn(),
+    onStopUpload: vi.fn(),
+  };
+
+  it('暂停时提示并禁用文件选择', () => {
+    render(<OverviewPage session={session(true)} paused {...baseProps} />);
+
+    expect(screen.getByText(/平台已暂停接收新任务/)).toBeInTheDocument();
+    expect(screen.getByLabelText('快速选择视频文件')).toBeDisabled();
+  });
+
+  it('正常状态下不显示暂停提示', () => {
+    render(<OverviewPage session={session(false)} paused={false} {...baseProps} />);
+
+    expect(screen.queryByText(/平台已暂停接收新任务/)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('快速选择视频文件')).not.toBeDisabled();
+  });
+});
+
+describe('上传拒绝提示带重置时间', () => {
+  it('把 details.resets_at 渲染成本地时间提示', () => {
+    const message = withResetHint('今日媒体分析额度已用尽', {
+      resets_at: '2026-12-15T00:00:00+00:00',
+    });
+    expect(message).toContain('今日媒体分析额度已用尽');
+    expect(message).toContain('重置');
+    expect(message).not.toContain('2026-12-15T00:00:00');
+  });
+
+  it('没有 details 时保持原样', () => {
+    expect(withResetHint('上传失败', {})).toBe('上传失败');
   });
 });

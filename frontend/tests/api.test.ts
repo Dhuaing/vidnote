@@ -119,4 +119,37 @@ describe('HttpApi 用量', () => {
     vi.stubGlobal('fetch', vi.fn(async () => json({ period: 'x' })));
     await expect(new HttpApi().usage()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' });
   });
+
+  it('映射 T4.3/T4.4 新增的额度与暂停字段', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({
+      period: '2026-12-01',
+      period_end: '2027-01-01',
+      resets_at: '2027-01-01T00:00:00+00:00',
+      limit_minutes: 120,
+      used_minutes: 42,
+      submissions_paused: true,
+      active_jobs: { limit: 2, active: 1 },
+      daily: { limit_jobs: 5, used_jobs: 2, limit_minutes: 60, used_minutes: 42,
+               remaining_minutes: 18, resets_at: '2026-12-15T00:00:00+00:00' },
+      monthly_jobs: { limit: 10, used: 2 },
+    })));
+
+    const usage = await new HttpApi().usage();
+    expect(usage.submissions_paused).toBe(true);
+    expect(usage.active_jobs).toEqual({ limit: 2, active: 1 });
+    expect(usage.daily?.remaining_minutes).toBe(18);
+    expect(usage.monthly_jobs).toEqual({ limit: 10, used: 2 });
+    expect(usage.resets_at).toBe('2027-01-01T00:00:00+00:00');
+  });
+
+  it('429 时保留 error.details 以便展示重置时间', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => json({
+      error: { code: 'DAILY_MEDIA_LIMIT_EXCEEDED', message: '今日媒体分析额度已用尽',
+               details: { resets_at: '2026-12-15T00:00:00+00:00' } },
+    }, 429)));
+    const error = await new HttpApi().listJobs().catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe('DAILY_MEDIA_LIMIT_EXCEEDED');
+    expect((error as ApiError).details).toEqual({ resets_at: '2026-12-15T00:00:00+00:00' });
+  });
 });
