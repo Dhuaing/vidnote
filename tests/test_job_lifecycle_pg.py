@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import text
 
 from dva.adapters.db import (
-    ActiveJobExistsError, JobRepository, UserRepository, WorkspaceRepository, create_schema, make_postgres_engine,
+    JobRepository, UserRepository, WorkspaceRepository, create_schema, make_postgres_engine,
 )
 from dva.application.jobs import JobWorker, RetryableJobError
 
@@ -102,7 +102,7 @@ def test_concurrent_claim_and_skip_locked(jobs):
     assert sum(r is not None for r in claimed) == 1
 
 
-def test_concurrent_idempotency_and_owner_active_constraint(jobs):
+def test_concurrent_idempotency_is_atomic(jobs):
     repo, job, _ = jobs
     # Release the fixture job so the race exercises insertion, not just pre-check.
     repo.cancel_owned(workspace_id=job["workspace_id"], job_id=job["id"])
@@ -114,9 +114,12 @@ def test_concurrent_idempotency_and_owner_active_constraint(jobs):
         results = [f.result(timeout=5) for f in futures]
     assert results[0][0]["id"] == results[1][0]["id"]
     assert sum(created for _, created in results) == 1
-    with pytest.raises(ActiveJobExistsError):
-        repo.create(workspace_id=job["workspace_id"], created_by=job["created_by"],
-                    source_type="upload", idempotency_key="other-request")
+    # Concurrency slots are policy (UploadTasks admission), so a distinct request
+    # still lands; the repository does not impose a schema-level active-job cap.
+    other, created_other = repo.create(
+        workspace_id=job["workspace_id"], created_by=job["created_by"],
+        source_type="upload", idempotency_key="other-request")
+    assert created_other is True and other["id"] != results[0][0]["id"]
 
 
 def test_worker_resumes_completed_stages_on_retry(jobs):

@@ -58,7 +58,10 @@ def test_upload_is_private_atomic_idempotent_and_single_active(space):
     jid = response.json()["id"]
     replay = upload(space, key=key)
     assert replay.status_code == 200 and replay.json()["id"] == jid
-    assert upload(space).status_code == 409
+    busy = upload(space)
+    assert busy.status_code == 429
+    assert busy.json()["error"]["code"] == "ACTIVE_JOB_LIMIT_EXCEEDED"
+    assert busy.json()["error"]["details"] == {"limit": 1, "active": 1}
     with engine.connect() as conn:
         obj = conn.execute(select(media_objects)).mappings().one()
         job = conn.execute(select(analysis_jobs)).mappings().one()

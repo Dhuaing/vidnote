@@ -12,7 +12,6 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateIndex, CreateTable
 
 from dva.adapters.db import (
-    ActiveJobExistsError,
     BloggerVideoRepository,
     DuplicateEmailError,
     JobRepository,
@@ -123,7 +122,9 @@ def test_postgres_ddl_compiles_all_tables_and_indexes() -> None:
     ]
     joined = "\n".join(table_ddls + index_ddls)
     assert "CREATE TABLE analysis_jobs" in joined
-    assert "CREATE UNIQUE INDEX uq_jobs_one_active_per_owner" in joined
+    assert "CREATE INDEX idx_jobs_active_owner" in joined
+    assert "CREATE TABLE service_flags" in joined
+    assert "max_uses" in joined
     assert "CREATE UNIQUE INDEX uq_users_email_lower" in joined
     assert "fk_jobs_workspace_owner" in joined
     assert "fk_points_workspace_merged_into" in joined
@@ -212,10 +213,10 @@ def test_job_repo_idempotency_conflict_and_skip_locked_claim() -> None:
         [
             # 1. idempotent hit on pre-check
             _FakeResult([{"id": "j1", "workspace_id": "w1", "status": "queued"}]),
-            # 2. create with active conflict
+            # 2. a different request key creates a second job; the active-job cap
+            #    is enforced by admission policy, not by a schema unique index.
             _FakeResult([]),
-            _pg_integrity_error("uq_jobs_one_active_per_owner"),
-            _FakeResult([]),
+            _FakeResult([{"id": "j2", "workspace_id": "w1", "status": "queued"}]),
             # 3. race on uq_jobs_workspace_idempotency -> re-select
             _FakeResult([]),
             _pg_integrity_error("uq_jobs_workspace_idempotency"),
@@ -238,13 +239,13 @@ def test_job_repo_idempotency_conflict_and_skip_locked_claim() -> None:
     )
     assert created is False and existing["id"] == "j1"
 
-    with pytest.raises(ActiveJobExistsError):
-        repo.create(
-            workspace_id="w1",
-            created_by="u1",
-            source_type="upload",
-            idempotency_key="k2",
-        )
+    second, second_created = repo.create(
+        workspace_id="w1",
+        created_by="u1",
+        source_type="upload",
+        idempotency_key="k2",
+    )
+    assert second_created is True and second["id"] == "j2"
 
     raced, created_race = repo.create(
         workspace_id="w1",
@@ -256,13 +257,13 @@ def test_job_repo_idempotency_conflict_and_skip_locked_claim() -> None:
 
     claimed = repo.claim_next(lease_until=lease, now=now)
     assert claimed and claimed["status"] == "running"
-    claim_sql = engine.executed[7][0]
+    claim_sql = engine.executed[6][0]
     assert "FOR UPDATE SKIP LOCKED" in claim_sql
     assert "analysis_jobs.attempts + " in claim_sql
 
     beat = repo.heartbeat(job_id="j1", attempt=1, lease_until=lease, stage="asr", progress={"done": 1}, now=now)
     assert beat and beat["stage"] == "asr"
-    assert "analysis_jobs.status = " in engine.executed[8][0]
+    assert "analysis_jobs.status = " in engine.executed[7][0]
 
     cancelled = repo.cancel_owned(workspace_id="w1", job_id="j1", now=now)
     assert cancelled and cancelled["status"] == "cancelled"
