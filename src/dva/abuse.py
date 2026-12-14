@@ -25,7 +25,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import Connection, Engine
 
-from dva.adapters.db.core import analysis_jobs, service_flags, usage_ledger
+from dva.adapters.db.core import analysis_jobs, job_admissions, service_flags, usage_ledger
 from dva.adapters.db.errors import utcnow
 from dva.quota import MEDIA_KIND, RESERVED, SETTLED, month_start, next_month_start
 
@@ -49,6 +49,25 @@ def _truthy(value: str | None) -> bool:
 def paused_from_environment() -> bool:
     """Emergency override: an environment switch pauses every replica at once."""
     return _truthy(os.environ.get("DVA_SUBMISSIONS_PAUSED"))
+
+
+def ensure_policy_coherence(
+    *, monthly_minutes: int | None, reserve_minutes: int, max_active_jobs: int
+) -> None:
+    """Fail fast on a quota/slot combination that can never admit a second job.
+
+    The monthly allowance is consumed by the *sum* of reservations, so N slots
+    need N reservations to fit in the month. Defaults (120/120/1) are coherent.
+    """
+    if not monthly_minutes:
+        return
+    effective_reserve = min(reserve_minutes, monthly_minutes)
+    if effective_reserve * max_active_jobs > monthly_minutes:
+        raise ValueError(
+            "DVA_MAX_ACTIVE_JOBS × DVA_QUOTA_RESERVE_MINUTES 超过 "
+            "DVA_QUOTA_MONTHLY_MINUTES：第二个并发任务会永远被月配额拒绝，"
+            "请调小单次预留或提高月额度"
+        )
 
 
 @dataclass(frozen=True)
@@ -227,7 +246,11 @@ class AbuseGuard:
         if self.policy.daily_media_minutes:
             limit_seconds = self.policy.daily_media_minutes * 60
             used = self.media_seconds_since(conn, workspace_id=workspace_id, since=day_start(now))
-            if used + max(0, reserve_seconds) > limit_seconds:
+            # A single reservation may be larger than the daily budget (the default
+            # monthly reservation is 120 minutes). Clamp it for the daily check so
+            # enabling a daily cap cannot reject every upload on an empty day.
+            effective_reserve = min(max(0, reserve_seconds), limit_seconds)
+            if used + effective_reserve > limit_seconds:
                 raise DailyMediaLimitExceeded(
                     "今日媒体分析额度已用尽",
                     details={
@@ -252,13 +275,14 @@ class AbuseGuard:
         )
 
     def jobs_since(self, conn: Connection, *, owner_id: str, since: datetime) -> int:
+        """Count admissions, not surviving jobs: deleting a task never refunds caps."""
         return int(
             conn.execute(
                 select(func.count())
-                .select_from(analysis_jobs)
+                .select_from(job_admissions)
                 .where(
-                    analysis_jobs.c.created_by == owner_id,
-                    analysis_jobs.c.created_at >= since,
+                    job_admissions.c.owner_id == owner_id,
+                    job_admissions.c.created_at >= since,
                 )
             ).scalar_one()
         )

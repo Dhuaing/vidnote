@@ -106,6 +106,7 @@ auth_throttle = Table(
     Column("attempts", Integer, nullable=False, server_default="0"),
     CheckConstraint("attempts >= 0", name="ck_auth_throttle_attempts"),
 )
+Index("idx_auth_throttle_window", auth_throttle.c.window_start)
 
 service_flags = Table(
     "service_flags",
@@ -182,6 +183,41 @@ Index(
     "idx_jobs_active_owner",
     analysis_jobs.c.created_by,
     postgresql_where=analysis_jobs.c.status.in_(("queued", "running", "retrying")),
+)
+Index(
+    "idx_jobs_deleting",
+    analysis_jobs.c.updated_at,
+    postgresql_where=analysis_jobs.c.stage == "deleting",
+)
+
+# Immutable admission log. ``analysis_jobs`` rows are deleted when the user
+# removes a task, but daily/monthly job caps must not be refunded by deletion,
+# so the count is taken from this append-only table instead. It is removed only
+# with its workspace (account deletion).
+job_admissions = Table(
+    "job_admissions",
+    metadata,
+    Column("id", Uuid(as_uuid=False), primary_key=True),
+    Column(
+        "workspace_id",
+        Uuid(as_uuid=False),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column(
+        "owner_id",
+        Uuid(as_uuid=False),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("job_id", Uuid(as_uuid=False), ForeignKey("analysis_jobs.id", ondelete="SET NULL")),
+    Column("created_at", DateTime(timezone=True), nullable=False),
+)
+Index("idx_job_admissions_owner_time", job_admissions.c.owner_id, job_admissions.c.created_at)
+Index(
+    "idx_job_admissions_workspace_time",
+    job_admissions.c.workspace_id,
+    job_admissions.c.created_at,
 )
 
 videos = Table(
@@ -317,7 +353,9 @@ usage_ledger = Table(
     metadata,
     Column("id", Uuid(as_uuid=False), primary_key=True),
     Column("workspace_id", Uuid(as_uuid=False), nullable=False),
-    Column("job_id", Uuid(as_uuid=False), nullable=False),
+    # Job rows are user-deletable; the ledger is not. A deleted job clears this
+    # link (SET NULL) while the billed quantity and cost stay on record.
+    Column("job_id", Uuid(as_uuid=False)),
     Column("usage_kind", String(24), nullable=False),
     Column("provider", String(120), nullable=False),
     Column("model", String(160), nullable=False),
@@ -331,10 +369,16 @@ usage_ledger = Table(
     Column("request_key", String(200), nullable=False),
     Column("created_at", DateTime(timezone=True), nullable=False),
     ForeignKeyConstraint(
+        ["workspace_id"],
+        ["workspaces.id"],
+        name="fk_usage_workspace",
+        ondelete="CASCADE",
+    ),
+    ForeignKeyConstraint(
         ["workspace_id", "job_id"],
         ["analysis_jobs.workspace_id", "analysis_jobs.id"],
         name="fk_usage_workspace_job",
-        ondelete="CASCADE",
+        ondelete="SET NULL (job_id)",
     ),
     UniqueConstraint("workspace_id", "request_key", name="uq_usage_request"),
     CheckConstraint("input_tokens >= 0 AND cached_tokens >= 0 AND output_tokens >= 0", name="ck_usage_tokens_nonnegative"),

@@ -9,8 +9,10 @@ from uuid import UUID
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 
-from dva.adapters.db.core import analysis_jobs, bloggers, knowledge_points, media_objects, users, videos, workspaces
-from dva.adapters.db.errors import ActiveJobExistsError, NotFoundError
+from dva.adapters.db.core import (
+    analysis_jobs, bloggers, job_admissions, knowledge_points, media_objects, users, videos, workspaces,
+)
+from dva.adapters.db.errors import NotFoundError, RepositoryConflictError
 from dva.adapters.db.job_artifacts import artifact_id
 
 
@@ -20,6 +22,7 @@ class UploadTasks:
         self.quota = quota
         self.abuse = abuse
         self._last_sweep = 0.0
+        self._hosted_cache: dict[str, UploadTasks] = {}
 
     def owner(self, conn, *, lock=False):
         stmt = select(workspaces.c.owner_user_id).join(users, users.c.id == workspaces.c.owner_user_id).where(
@@ -60,6 +63,11 @@ class UploadTasks:
                     status="queued", stage="queued", progress={}, idempotency_key=request_key,
                     attempts=0, quota_reserved=reserved, created_at=now, updated_at=now,
                 ).returning(*analysis_jobs.c)).mappings().one()
+                # Append-only admission log: daily/monthly caps must survive the
+                # user deleting the task (and therefore its analysis_jobs row).
+                conn.execute(job_admissions.insert().values(
+                    id=str(uuid4()), workspace_id=self.workspace_id, owner_id=owner,
+                    job_id=jid, created_at=now))
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 temporary.replace(target)
                 moved = True
@@ -80,7 +88,8 @@ class UploadTasks:
                     analysis_jobs.c.idempotency_key == request_key)).mappings().one_or_none()
             if existing is not None:
                 return dict(existing), False
-            raise ActiveJobExistsError("已有进行中的任务，请等待或取消") from exc
+            # Do not misreport foreign-key/object-key failures as "job busy".
+            raise RepositoryConflictError("任务创建失败，请重试") from exc
         finally:
             # Commit failure leaves no API-visible job; clear the moved file.
             # A process crash in this window is handled by orphan cleanup below.
@@ -219,3 +228,36 @@ class UploadTasks:
                         self.store.remove_job_files(self.workspace_id, jid)
                 except (ValueError, OSError):
                     continue
+
+    def maintain_hosted(self):
+        """Sweep every workspace with a tombstone or expired media.
+
+        Hosted deployments create one workspace per account, so the bootstrap
+        instance alone would never clean real tenants. Instances are cached so
+        each workspace keeps its own orphan-sweep throttle.
+        """
+        with self.engine.connect() as conn:
+            pending = set(conn.execute(
+                select(analysis_jobs.c.workspace_id)
+                .where(analysis_jobs.c.stage == "deleting").distinct()
+            ).scalars().all())
+            expired = set(conn.execute(
+                select(media_objects.c.workspace_id)
+                .where(media_objects.c.deleted_at.is_(None),
+                       media_objects.c.expires_at <= func.now()).distinct()
+            ).scalars().all())
+        for workspace_id in {str(ws) for ws in pending | expired}:
+            task = self._workspace_tasks(workspace_id)
+            try:
+                task.maintain()
+            except OSError:
+                continue
+        self.store.clear_stale_incoming()
+
+    def _workspace_tasks(self, workspace_id: str) -> "UploadTasks":
+        cached = self._hosted_cache.get(workspace_id)
+        if cached is None:
+            cached = UploadTasks(self.engine, self.store, workspace_id,
+                                 quota=self.quota, abuse=self.abuse)
+            self._hosted_cache[workspace_id] = cached
+        return cached

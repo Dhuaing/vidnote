@@ -22,11 +22,11 @@ from sqlalchemy import select
 
 from dva.adapters.db import JobRepository, UserRepository, create_schema, make_postgres_engine
 from dva.adapters.db.core import workspaces
-from dva.adapters.db.errors import ActiveJobExistsError, NotFoundError
+from dva.adapters.db.errors import ActiveJobExistsError, NotFoundError, RepositoryConflictError
 from dva.adapters.db.upload_tasks import UploadTasks
 from dva.adapters.media.private_store import MAX_UPLOAD_BYTES, TYPES, PrivateMediaStore, UploadRejected
 from dva.account import AccountDeletionService, ConfirmationMismatch
-from dva.abuse import AdmissionRejected, abuse_from_environment
+from dva.abuse import AdmissionRejected, abuse_from_environment, ensure_policy_coherence
 from dva.auth import AuthError, AuthRateLimited, AuthService, AuthSettings
 from dva.ops import OpsService, ops_policy_from_environment, ops_token_from_environment
 from dva.quota import QuotaExceeded, quota_from_environment
@@ -69,6 +69,12 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     quota = quota_from_environment(engine)
     usage_ledger_service = usage_from_environment(engine)
     abuse = abuse_from_environment(engine)
+    if quota is not None:
+        ensure_policy_coherence(
+            monthly_minutes=quota.policy.monthly_minutes,
+            reserve_minutes=quota.policy.reserve_minutes,
+            max_active_jobs=abuse.policy.max_active_jobs,
+        )
     ops = OpsService(engine, ops_policy_from_environment())
     ops_token = ops_token_from_environment()
     tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)),
@@ -102,7 +108,11 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     def cleanup():
         while not stop.wait(cleanup_interval):
             try:
-                tasks.maintain()
+                if hosted_auth is not None:
+                    # Hosted runs one workspace per account; sweep all of them.
+                    tasks.maintain_hosted()
+                else:
+                    tasks.maintain()
             except Exception:
                 log.warning("UPLOAD_CLEANUP_PENDING")
 
@@ -179,6 +189,10 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     @app.exception_handler(ActiveJobExistsError)
     async def busy(request, exc):
         return JSONResponse({"error": {"code": "ACTIVE_JOB_EXISTS", "message": "已有任务正在处理，请等待或取消"}}, status_code=409)
+
+    @app.exception_handler(RepositoryConflictError)
+    async def task_conflict(request, exc):
+        return JSONResponse({"error": {"code": "TASK_CONFLICT", "message": "任务创建失败，请重试"}}, status_code=409)
 
     @app.exception_handler(UploadRejected)
     async def invalid_upload(request, exc):

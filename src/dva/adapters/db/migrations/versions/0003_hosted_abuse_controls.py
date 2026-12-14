@@ -40,6 +40,9 @@ def upgrade() -> None:
 
     op.add_column('invite_codes', sa.Column('max_uses', sa.Integer(), server_default='1', nullable=False))
     op.add_column('invite_codes', sa.Column('uses', sa.Integer(), server_default='0', nullable=False))
+    # Backfill before any code can consume: an already-redeemed code (used_at set)
+    # must stay exhausted, otherwise the upgrade silently reactivates it.
+    op.execute("UPDATE invite_codes SET uses = 1 WHERE used_at IS NOT NULL")
     op.create_check_constraint('ck_invite_max_uses', 'invite_codes', 'max_uses >= 1')
     op.create_check_constraint('ck_invite_uses', 'invite_codes', 'uses >= 0 AND uses <= max_uses')
 
