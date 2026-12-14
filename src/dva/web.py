@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from contextlib import asynccontextmanager
+import json
 import logging
 import os
 from pathlib import Path
@@ -27,6 +28,7 @@ from dva.adapters.media.private_store import MAX_UPLOAD_BYTES, TYPES, PrivateMed
 from dva.account import AccountDeletionService, ConfirmationMismatch
 from dva.abuse import AdmissionRejected, abuse_from_environment
 from dva.auth import AuthError, AuthRateLimited, AuthService, AuthSettings
+from dva.ops import OpsService, ops_policy_from_environment, ops_token_from_environment
 from dva.quota import QuotaExceeded, quota_from_environment
 from dva.usage import GlobalBudgetExceeded, usage_from_environment
 from dva.security import constant_time_equals, csrf_token
@@ -38,6 +40,8 @@ AUTH_COOKIE = "dva_session"
 PUBLIC_AUTH_PATHS = frozenset({
     # The SPA bootstraps from this endpoint; anonymous callers get mode + capabilities.
     "/api/session",
+    # Machine-to-machine monitoring: the route itself enforces DVA_OPS_TOKEN.
+    "/api/ops/status",
     "/api/auth/register",
     "/api/auth/login",
     "/api/auth/verify-email",
@@ -65,6 +69,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     quota = quota_from_environment(engine)
     usage_ledger_service = usage_from_environment(engine)
     abuse = abuse_from_environment(engine)
+    ops = OpsService(engine, ops_policy_from_environment())
+    ops_token = ops_token_from_environment()
     tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)),
                         quota=quota, abuse=abuse)
     account_service = AccountDeletionService(engine, tasks.store)
@@ -354,6 +360,22 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             )
             return {"message": "密码已更新，请重新登录", "user": {"email": user["email"]}}
 
+        @app.get("/api/ops/status")
+        def ops_status(request: Request):
+            """Aggregate operational metrics for monitoring; token-gated, no PII."""
+            if not ops_token:
+                raise HTTPException(404, "NOT_FOUND")
+            if not constant_time_equals(request.headers.get("x-ops-token", ""), ops_token):
+                return JSONResponse(
+                    {"error": {"code": "OPS_UNAUTHORIZED", "message": "监控访问未授权"}},
+                    status_code=401,
+                )
+            report = ops.report()
+            # Uptime checks can rely on HTTP status: only critical alerts are 503.
+            return JSONResponse(
+                report, status_code=503 if report["status"] == "critical" else 200
+            )
+
     @app.get("/api/session")
     def local_session(request: Request):
         paused = abuse.paused()
@@ -576,6 +598,8 @@ def main(argv=None):
                          help="hosted: resume accepting new jobs")
     actions.add_argument("--status", action="store_true",
                          help="hosted: print the pause switch and abuse limits")
+    actions.add_argument("--ops", action="store_true",
+                         help="print operational metrics and alerts as JSON (exit 3 on alerts)")
     parser.add_argument("--invite-uses", type=int, default=1,
                         help="how many accounts a new invite code may create (default 1)")
     args = parser.parse_args(argv)
@@ -612,6 +636,10 @@ def main(argv=None):
         if args.init:
             print(f"DVA_WORKSPACE_ID={initialize(engine)}")
             return 0
+        if args.ops:
+            report = OpsService(engine, ops_policy_from_environment()).report()
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 3 if report["alerts"] else 0
         if args.create_invite is not None:
             if hosted is None:
                 raise RuntimeError("--create-invite requires DVA_HOSTED_ACCOUNTS=1")
