@@ -17,17 +17,19 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.engine import Engine
 
 from dva.adapters.db.core import analysis_jobs, auth_throttle, media_objects, usage_ledger
 from dva.adapters.db.errors import utcnow
+from dva.auth import MAX_LOGIN_ATTEMPTS, MAX_LOGIN_ATTEMPTS_PER_IP
 from dva.quota import MEDIA_KIND, RESERVED, SETTLED, month_start
 
 ACTIVE_STATUSES = ("queued", "running", "retrying")
 TERMINAL_STATUSES = ("succeeded", "failed", "cancelled")
 AUTH_WINDOW_SECONDS = 900
 BY_MODEL_LIMIT = 10
+TOKEN_MIN_LENGTH = 16
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,9 @@ class OpsPolicy:
     ``0`` disables a count-based alert; ``asr_cost_microunits_per_minute`` is
     ``0`` until T4.1 freezes the production ASR price, so the ASR cost stays
     ``None`` rather than inventing a number.
+
+    ``auth_attacks_warn`` only counts *hot* buckets (one whose own attempt count
+    has reached the per-kind login limit); it never changes which bucket is hot.
     """
 
     backlog_warn: int = 25
@@ -81,9 +86,22 @@ def ops_policy_from_environment() -> OpsPolicy:
 
 
 def ops_token_from_environment() -> str:
-    """The ops endpoint stays disabled unless a strong token is configured."""
-    token = (os.environ.get("DVA_OPS_TOKEN") or "").strip()
-    return token if len(token) >= 16 else ""
+    """Read the ops token from env or a Docker secret, failing fast if malformed.
+
+    An absent token keeps the endpoint disabled (404). A configured but too-short
+    token is a deployment error, not something to silently ignore.
+    """
+    from dva.config import read_secret
+
+    try:
+        token = (read_secret("DVA_OPS_TOKEN") or "").strip()
+    except RuntimeError as exc:
+        raise ValueError("DVA_OPS_TOKEN 配置无效") from exc
+    if not token:
+        return ""
+    if len(token) < TOKEN_MIN_LENGTH:
+        raise ValueError(f"DVA_OPS_TOKEN must be at least {TOKEN_MIN_LENGTH} characters")
+    return token
 
 
 def _int_env(name: str, default: int) -> int:
@@ -120,6 +138,20 @@ def _minutes(seconds: int) -> float:
     return round(seconds / 60, 2)
 
 
+def _bucket_kind(bucket: str) -> str:
+    parts = str(bucket).split(":", 2)
+    return parts[1] if len(parts) >= 2 else "other"
+
+
+def _bucket_limit(bucket: str) -> int | None:
+    kind = _bucket_kind(bucket)
+    if kind == "email":
+        return MAX_LOGIN_ATTEMPTS
+    if kind == "ip":
+        return MAX_LOGIN_ATTEMPTS_PER_IP
+    return None
+
+
 class OpsService:
     """Aggregates the operational snapshot; safe to call from any process."""
 
@@ -146,113 +178,72 @@ class OpsService:
 
     # ----------------------------------------------------------------- metrics
     def metrics(self, now: datetime | None = None) -> dict[str, Any]:
+        """Aggregate in a few round trips using PostgreSQL ``FILTER`` clauses."""
         now = now or utcnow()
         day_ago = now - timedelta(hours=24)
         window_start = now - timedelta(seconds=AUTH_WINDOW_SECONDS)
         month = month_start(now)
+
+        jobs = analysis_jobs
+        active = jobs.c.status.in_(ACTIVE_STATUSES)
+        recent = jobs.c.updated_at >= day_ago
+        deleting = jobs.c.stage == "deleting"
+        expired_lease = and_(
+            jobs.c.status == "running",
+            jobs.c.lease_until.is_not(None),
+            jobs.c.lease_until < now,
+        )
+        retry_due = and_(
+            jobs.c.status == "retrying",
+            jobs.c.lease_until.is_not(None),
+            jobs.c.lease_until <= now,
+        )
+
         with self.engine.connect() as conn:
-            active = {
-                row[0]: int(row[1])
-                for row in conn.execute(
-                    select(analysis_jobs.c.status, func.count())
-                    .where(analysis_jobs.c.status.in_(ACTIVE_STATUSES))
-                    .group_by(analysis_jobs.c.status)
-                ).all()
-            }
-            oldest_queued = conn.execute(
-                select(func.min(analysis_jobs.c.created_at)).where(
-                    analysis_jobs.c.status == "queued"
+            job_row = conn.execute(
+                select(
+                    func.count().filter(jobs.c.status == "queued").label("queued"),
+                    func.count().filter(jobs.c.status == "running").label("running"),
+                    func.count().filter(jobs.c.status == "retrying").label("retrying"),
+                    func.count().filter(retry_due).label("retrying_due"),
+                    func.count().filter(expired_lease).label("expired_leases"),
+                    func.count().filter(and_(jobs.c.status == "succeeded", recent)).label("succeeded_24h"),
+                    func.count().filter(and_(jobs.c.status == "failed", recent)).label("failed_24h"),
+                    func.count().filter(and_(jobs.c.status == "cancelled", recent)).label("cancelled_24h"),
+                    func.count().filter(and_(
+                        jobs.c.status == "failed",
+                        jobs.c.error_code == "ATTEMPTS_EXHAUSTED",
+                        recent,
+                    )).label("exhausted_24h"),
+                    func.count().filter(deleting).label("pending_deletions"),
+                    func.min(jobs.c.created_at).filter(jobs.c.status == "queued").label("oldest_queued"),
+                    func.min(jobs.c.lease_until).filter(expired_lease).label("oldest_expired_lease"),
+                    func.min(jobs.c.updated_at).filter(deleting).label("oldest_pending_delete"),
                 )
-            ).scalar_one_or_none()
-            retrying_due = int(
-                conn.execute(
-                    select(func.count()).select_from(analysis_jobs).where(
-                        analysis_jobs.c.status == "retrying",
-                        analysis_jobs.c.lease_until.is_not(None),
-                        analysis_jobs.c.lease_until <= now,
-                    )
-                ).scalar_one()
-            )
-            expired_leases = int(
-                conn.execute(
-                    select(func.count()).select_from(analysis_jobs).where(
-                        analysis_jobs.c.status == "running",
-                        analysis_jobs.c.lease_until.is_not(None),
-                        analysis_jobs.c.lease_until < now,
-                    )
-                ).scalar_one()
-            )
-            oldest_expired_lease = conn.execute(
-                select(func.min(analysis_jobs.c.lease_until)).where(
-                    analysis_jobs.c.status == "running",
-                    analysis_jobs.c.lease_until.is_not(None),
-                    analysis_jobs.c.lease_until < now,
+                .select_from(jobs)
+                .where(or_(active, recent, deleting))
+            ).mappings().one()
+            media_row = conn.execute(
+                select(
+                    func.count().label("overdue_objects"),
+                    func.min(media_objects.c.expires_at).label("oldest_overdue"),
                 )
-            ).scalar_one_or_none()
-            terminal_24h = {
-                row[0]: int(row[1])
-                for row in conn.execute(
-                    select(analysis_jobs.c.status, func.count())
-                    .where(
-                        analysis_jobs.c.status.in_(TERMINAL_STATUSES),
-                        analysis_jobs.c.updated_at >= day_ago,
-                    )
-                    .group_by(analysis_jobs.c.status)
-                ).all()
-            }
-            exhausted_24h = int(
-                conn.execute(
-                    select(func.count()).select_from(analysis_jobs).where(
-                        analysis_jobs.c.status == "failed",
-                        analysis_jobs.c.error_code == "ATTEMPTS_EXHAUSTED",
-                        analysis_jobs.c.updated_at >= day_ago,
-                    )
-                ).scalar_one()
-            )
-            pending_deletions = int(
-                conn.execute(
-                    select(func.count()).select_from(analysis_jobs).where(
-                        analysis_jobs.c.stage == "deleting"
-                    )
-                ).scalar_one()
-            )
-            oldest_pending_delete = conn.execute(
-                select(func.min(analysis_jobs.c.updated_at)).where(
-                    analysis_jobs.c.stage == "deleting"
+                .select_from(media_objects)
+                .where(media_objects.c.deleted_at.is_(None), media_objects.c.expires_at <= now)
+            ).mappings().one()
+            usage_row = conn.execute(
+                select(
+                    func.coalesce(
+                        func.sum(usage_ledger.c.billed_quantity).filter(usage_ledger.c.state == SETTLED), 0
+                    ).label("media_settled"),
+                    func.coalesce(
+                        func.sum(usage_ledger.c.billed_quantity).filter(usage_ledger.c.state == RESERVED), 0
+                    ).label("media_reserved"),
+                ).where(
+                    usage_ledger.c.usage_kind == MEDIA_KIND,
+                    usage_ledger.c.created_at >= month,
                 )
-            ).scalar_one_or_none()
-            overdue_objects = int(
-                conn.execute(
-                    select(func.count()).select_from(media_objects).where(
-                        media_objects.c.deleted_at.is_(None),
-                        media_objects.c.expires_at <= now,
-                    )
-                ).scalar_one()
-            )
-            oldest_overdue = conn.execute(
-                select(func.min(media_objects.c.expires_at)).where(
-                    media_objects.c.deleted_at.is_(None),
-                    media_objects.c.expires_at <= now,
-                )
-            ).scalar_one_or_none()
-            media_settled = int(
-                conn.execute(
-                    select(func.coalesce(func.sum(usage_ledger.c.billed_quantity), 0)).where(
-                        usage_ledger.c.usage_kind == MEDIA_KIND,
-                        usage_ledger.c.state == SETTLED,
-                        usage_ledger.c.created_at >= month,
-                    )
-                ).scalar_one()
-            )
-            media_reserved = int(
-                conn.execute(
-                    select(func.coalesce(func.sum(usage_ledger.c.billed_quantity), 0)).where(
-                        usage_ledger.c.usage_kind == MEDIA_KIND,
-                        usage_ledger.c.state == RESERVED,
-                        usage_ledger.c.created_at >= month,
-                    )
-                ).scalar_one()
-            )
+            ).mappings().one()
             llm_totals = conn.execute(
                 select(
                     func.count().label("calls"),
@@ -297,19 +288,23 @@ class OpsService:
                 )
             ).all()
 
+        # A bucket is "hot" only when it reached the real per-kind login limit;
+        # auth_attacks_warn below is purely the count-of-hot-buckets alert threshold.
         throttled_email = throttled_ip = 0
         max_attempts = 0
         for bucket, attempts in throttle_rows:
             value = int(attempts)
             max_attempts = max(max_attempts, value)
-            if value < self.policy.auth_attacks_warn:
+            limit = _bucket_limit(bucket)
+            if limit is None or value < limit:
                 continue
-            kind = str(bucket).split(":", 2)[1] if ":" in str(bucket) else "other"
-            if kind == "email":
+            if _bucket_kind(bucket) == "email":
                 throttled_email += 1
-            elif kind == "ip":
+            else:
                 throttled_ip += 1
 
+        media_settled = int(usage_row["media_settled"])
+        media_reserved = int(usage_row["media_reserved"])
         asr_cost = (
             int(round(_minutes(media_settled) * self.policy.asr_cost_microunits_per_minute))
             if self.policy.asr_cost_microunits_per_minute
@@ -317,27 +312,31 @@ class OpsService:
         )
         llm_cost = int(llm_totals["cost"])
         budget = self.policy.global_budget_microunits
+        oldest_queued = job_row["oldest_queued"]
+        oldest_expired_lease = job_row["oldest_expired_lease"]
+        oldest_pending_delete = job_row["oldest_pending_delete"]
+        oldest_overdue = media_row["oldest_overdue"]
         return {
             "jobs": {
-                "queued": active.get("queued", 0),
-                "running": active.get("running", 0),
-                "retrying": active.get("retrying", 0),
-                "retrying_due": retrying_due,
+                "queued": int(job_row["queued"]),
+                "running": int(job_row["running"]),
+                "retrying": int(job_row["retrying"]),
+                "retrying_due": int(job_row["retrying_due"]),
                 "oldest_queued_at": _iso(oldest_queued),
                 "oldest_queued_age_seconds": _age_seconds(now, oldest_queued),
-                "expired_leases": expired_leases,
+                "expired_leases": int(job_row["expired_leases"]),
                 "oldest_expired_lease_at": _iso(oldest_expired_lease),
                 "oldest_expired_lease_seconds": _age_seconds(now, oldest_expired_lease),
-                "failed_attempts_exhausted_24h": exhausted_24h,
-                "succeeded_24h": terminal_24h.get("succeeded", 0),
-                "failed_24h": terminal_24h.get("failed", 0),
-                "cancelled_24h": terminal_24h.get("cancelled", 0),
+                "failed_attempts_exhausted_24h": int(job_row["exhausted_24h"]),
+                "succeeded_24h": int(job_row["succeeded_24h"]),
+                "failed_24h": int(job_row["failed_24h"]),
+                "cancelled_24h": int(job_row["cancelled_24h"]),
             },
             "media": {
-                "pending_deletions": pending_deletions,
+                "pending_deletions": int(job_row["pending_deletions"]),
                 "oldest_pending_delete_at": _iso(oldest_pending_delete),
                 "oldest_pending_delete_seconds": _age_seconds(now, oldest_pending_delete),
-                "overdue_objects": overdue_objects,
+                "overdue_objects": int(media_row["overdue_objects"]),
                 "oldest_overdue_at": _iso(oldest_overdue),
                 "oldest_overdue_seconds": _age_seconds(now, oldest_overdue),
             },

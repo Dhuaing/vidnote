@@ -18,6 +18,8 @@ EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 PURPOSE_VERIFY = "verify_email"
 PURPOSE_RESET = "reset_password"
 LOGIN_WINDOW_SECONDS = 15 * 60
+MAX_LOGIN_ATTEMPTS = 5
+MAX_LOGIN_ATTEMPTS_PER_IP = 20
 
 
 class AuthError(Exception):
@@ -92,8 +94,8 @@ class AuthSettings:
     reset_ttl_seconds: int = 30 * 60
     verify_ttl_seconds: int = 24 * 3600
     login_window_seconds: int = LOGIN_WINDOW_SECONDS
-    max_login_attempts: int = 5
-    max_login_attempts_per_ip: int = 20
+    max_login_attempts: int = MAX_LOGIN_ATTEMPTS
+    max_login_attempts_per_ip: int = MAX_LOGIN_ATTEMPTS_PER_IP
     dev_tokens: bool = True
 
     def __post_init__(self) -> None:
