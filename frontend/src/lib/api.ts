@@ -3,12 +3,19 @@ import type { DvaApi, JobItem, JobResult, SessionInfo, UsageInfo } from './types
 export class ApiError extends Error {
   status: number;
   code: string;
+  details?: Record<string, unknown>;
 
-  constructor(message: string, status = 0, code = 'NETWORK_ERROR') {
+  constructor(
+    message: string,
+    status = 0,
+    code = 'NETWORK_ERROR',
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.details = details;
   }
 }
 
@@ -37,7 +44,7 @@ export class HttpApi implements DvaApi {
       });
       if (!response.ok) {
         const data = (await response.json().catch(() => ({}))) as {
-          error?: { message?: string; code?: string };
+          error?: { message?: string; code?: string; details?: Record<string, unknown> };
         };
         if (response.status === 401) this.onExpired();
         throw new ApiError(
@@ -47,6 +54,7 @@ export class HttpApi implements DvaApi {
               : '请求未完成，请稍后重试。'),
           response.status,
           data.error?.code || 'REQUEST_FAILED',
+          data.error?.details,
         );
       }
       if (raw) return (await response.blob()) as T;
@@ -233,7 +241,10 @@ export class HttpApi implements DvaApi {
         }
       };
       xhr.onload = () => {
-        let data: { id?: string; error?: { message?: string; code?: string } } = {};
+        let data: {
+          id?: string;
+          error?: { message?: string; code?: string; details?: Record<string, unknown> };
+        } = {};
         try {
           data = JSON.parse(xhr.responseText);
         } catch {
@@ -252,6 +263,7 @@ export class HttpApi implements DvaApi {
               data.error?.message || '上传未完成，请重试。',
               xhr.status,
               data.error?.code || 'UPLOAD_FAILED',
+              data.error?.details,
             ),
           );
         }

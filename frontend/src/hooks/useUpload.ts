@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
+import { ApiError } from '../lib/api';
 import type { DvaApi, JobItem, UploadProgress } from '../lib/types';
 
 export function validateFile(file: File | null): string {
@@ -8,6 +9,15 @@ export function validateFile(file: File | null): string {
   if (file.size === 0) return '文件为空，请重新选择。';
   if (file.size > 200 * 1024 * 1024) return '文件超过 200MiB，请选择更小的视频。';
   return '';
+}
+
+/** Surface the server-provided reset time (T4.3 `details`) instead of dropping it. */
+export function withResetHint(message: string, details?: Record<string, unknown>): string {
+  const resets = details?.resets_at;
+  if (typeof resets !== 'string') return message;
+  const when = new Date(resets);
+  if (Number.isNaN(when.getTime())) return message;
+  return `${message}（额度将于 ${when.toLocaleString('zh-CN', { hour12: false })} 重置）`;
 }
 
 interface UseUploadOptions {
@@ -96,9 +106,11 @@ export function useUpload({
         notify(
           isAbort
             ? '已停止上传；已接收的任务可在列表中取消。'
-            : err instanceof Error
-              ? err.message
-              : '上传失败，请重试。',
+            : err instanceof ApiError
+              ? withResetHint(err.message, err.details)
+              : err instanceof Error
+                ? err.message
+                : '上传失败，请重试。',
           isAbort ? 'info' : 'error',
         );
         await reloadJobs();

@@ -11,6 +11,7 @@ interface OverviewPageProps {
   fileProblem: string;
   uploadBusy: boolean;
   upload: UploadProgress;
+  paused: boolean;
   onChooseFile: (file: File | null) => void;
   onStartUpload: () => void;
   onStopUpload: () => void;
@@ -23,6 +24,7 @@ export function OverviewPage({
   fileProblem,
   uploadBusy,
   upload,
+  paused,
   onChooseFile,
   onStartUpload,
   onStopUpload,
@@ -33,7 +35,7 @@ export function OverviewPage({
   const active = jobs.filter((j) => isActiveJob(j) && j.stage !== 'deleting');
   const latest = completed[0];
   const recent = jobs.slice(0, 4);
-  const canStart = Boolean(file) && !fileProblem && !uploadBusy;
+  const canStart = Boolean(file) && !fileProblem && !uploadBusy && !paused;
 
   return (
     <section className="overview-studio">
@@ -121,6 +123,12 @@ export function OverviewPage({
               </a>
             </div>
 
+            {paused && (
+              <p className="guard-alert" role="status">
+                平台已暂停接收新任务：现在无法提交新视频。已有笔记仍可阅读与导出，恢复后即可继续。
+              </p>
+            )}
+
             <div
               className={`mini-dropzone${dragging ? ' dragging' : ''}`}
               onDragOver={(e) => {
@@ -131,6 +139,7 @@ export function OverviewPage({
               onDrop={(e) => {
                 e.preventDefault();
                 setDragging(false);
+                if (paused) return;
                 const dropped = e.dataTransfer.files?.[0];
                 if (dropped) onChooseFile(dropped);
               }}
@@ -138,7 +147,7 @@ export function OverviewPage({
               <input
                 type="file"
                 accept=".mp4,.mov,video/mp4,video/quicktime"
-                disabled={uploadBusy}
+                disabled={uploadBusy || paused}
                 aria-label="快速选择视频文件"
                 onChange={(e) => {
                   onChooseFile(e.target.files?.[0] || null);

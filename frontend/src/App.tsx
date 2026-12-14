@@ -268,6 +268,7 @@ export function App() {
         fileProblem={fileProblem}
         uploadBusy={uploadBusy}
         upload={upload}
+        paused={Boolean(session.capabilities.submissions_paused)}
         onChooseFile={handleChooseFile}
         onStartUpload={() => void handleStartUpload()}
         onStopUpload={abortUpload}
