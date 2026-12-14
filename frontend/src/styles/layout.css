@@ -1487,6 +1487,25 @@ progress {
   margin: 16px 0;
 }
 
+.guard-alert {
+  margin: 14px 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--warning);
+  border-radius: 10px;
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.quota-lines {
+  display: grid;
+  gap: 6px;
+  margin: 12px 0 18px;
+  font-variant-numeric: tabular-nums;
+}
+
 .demo-banner {
   padding: 8px 20px;
   background: var(--warning-soft);

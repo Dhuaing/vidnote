@@ -77,7 +77,10 @@ export class HttpApi implements DvaApi {
       model_provider: data.model_provider || '已配置的模型服务',
       user: data.user ?? null,
       workspace: data.workspace ?? null,
-      capabilities: data.capabilities ?? { accounts: false, usage: false },
+      capabilities: {
+        submissions_paused: false,
+        ...(data.capabilities ?? { accounts: false, usage: false }),
+      },
       demo: data.demo,
     };
   }
@@ -157,11 +160,29 @@ export class HttpApi implements DvaApi {
     if (typeof data.used_minutes !== 'number' || typeof data.limit_minutes !== 'number') {
       throw new ApiError('服务返回的额度数据格式不正确，请重试。', 502, 'INVALID_RESPONSE');
     }
+    const daily = data.daily;
     return {
       used_minutes: data.used_minutes,
       limit_minutes: data.limit_minutes,
       period: data.period || '本月',
+      period_end: data.period_end,
+      resets_at: data.resets_at,
       remaining_minutes: data.remaining_minutes,
+      submissions_paused: data.submissions_paused === true,
+      active_jobs: data.active_jobs,
+      daily:
+        daily && typeof daily.limit_jobs === 'number' && typeof daily.used_jobs === 'number'
+          ? {
+              resets_at: daily.resets_at,
+              limit_jobs: daily.limit_jobs,
+              used_jobs: daily.used_jobs,
+              limit_minutes: Number(daily.limit_minutes || 0),
+              used_minutes: Number(daily.used_minutes || 0),
+              remaining_minutes:
+                typeof daily.remaining_minutes === 'number' ? daily.remaining_minutes : null,
+            }
+          : undefined,
+      monthly_jobs: data.monthly_jobs,
       records: Array.isArray(data.records) ? data.records : [],
       llm: data.llm,
       global_budget_microunits: data.global_budget_microunits,

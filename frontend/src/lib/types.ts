@@ -16,6 +16,7 @@ export interface SessionInfo {
     accounts: boolean;
     usage: boolean;
     delete_account?: boolean;
+    submissions_paused?: boolean;
   };
   demo?: boolean;
 }
@@ -61,8 +62,21 @@ export interface UsageInfo {
   used_minutes: number;
   limit_minutes: number;
   period: string;
+  period_end?: string;
+  resets_at?: string;
   remaining_minutes?: number;
   records: UsageRecord[];
+  submissions_paused?: boolean;
+  active_jobs?: { limit: number; active: number };
+  daily?: {
+    resets_at?: string;
+    limit_jobs: number;
+    used_jobs: number;
+    limit_minutes: number;
+    used_minutes: number;
+    remaining_minutes: number | null;
+  };
+  monthly_jobs?: { limit: number; used: number };
   llm?: {
     llm_calls: number;
     input_tokens: number;

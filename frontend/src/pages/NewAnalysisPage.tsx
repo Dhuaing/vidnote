@@ -26,7 +26,8 @@ export function NewAnalysisPage({
   onStopUpload,
 }: NewAnalysisPageProps) {
   const [dragging, setDragging] = useState(false);
-  const canStart = Boolean(file) && !fileProblem && !uploadBusy;
+  const paused = Boolean(session?.capabilities.submissions_paused);
+  const canStart = Boolean(file) && !fileProblem && !uploadBusy && !paused;
 
   return (
     <section>
@@ -42,6 +43,11 @@ export function NewAnalysisPage({
 
       <div className="upload-layout">
         <div className="panel upload-panel">
+          {paused && (
+            <p className="guard-alert" role="status">
+              平台已暂停接收新任务：当前无法开始新的分析。已有笔记仍可阅读与导出，服务恢复后本页会自动放行。
+            </p>
+          )}
           <div
             className={`dropzone${dragging ? ' dragging' : ''}`}
             onDragOver={(e) => {
@@ -60,7 +66,7 @@ export function NewAnalysisPage({
               id="video"
               type="file"
               accept=".mp4,.mov,video/mp4,video/quicktime"
-              disabled={uploadBusy}
+              disabled={uploadBusy || paused}
               aria-label="选择要分析的视频文件"
               onChange={(e) => {
                 onChooseFile(e.target.files?.[0] || null);

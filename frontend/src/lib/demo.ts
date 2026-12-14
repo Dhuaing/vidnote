@@ -97,7 +97,7 @@ export class DemoApi implements DvaApi {
       mode: 'hosted',
       model_provider: '演示模型服务（不会联网）',
       user: copy(this.user),
-      capabilities: { accounts: true, usage: true },
+      capabilities: { accounts: true, usage: true, submissions_paused: false },
       demo: true,
     };
   }
@@ -253,6 +253,16 @@ export class DemoApi implements DvaApi {
       limit_minutes: 120,
       period: '本月',
       remaining_minutes: 78,
+      submissions_paused: false,
+      active_jobs: { limit: 2, active: 1 },
+      daily: {
+        limit_jobs: 5,
+        used_jobs: 2,
+        limit_minutes: 60,
+        used_minutes: 42,
+        remaining_minutes: 18,
+      },
+      monthly_jobs: { limit: 0, used: 2 },
       records: [
         { date: '12月08日', title: '工作流程与问题复盘', minutes: 18, status: '已完成' },
         { date: '12月07日', title: '客户反馈与改进动作', minutes: 24, status: '已完成' },

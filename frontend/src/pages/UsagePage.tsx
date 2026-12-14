@@ -60,6 +60,11 @@ export function UsagePage({ api, session }: UsagePageProps) {
       ) : (
         <div className="panel quota-panel">
           <p className="section-kicker">{usage.period}媒体处理额度</p>
+          {usage.submissions_paused && (
+            <p className="guard-alert" role="status">
+              平台已暂停接收新任务：已有笔记仍可阅读与导出，恢复后即可继续上传。
+            </p>
+          )}
           <p className="quota-number">
             {usage.used_minutes}{' '}
             <span>/ {usage.limit_minutes} 分钟</span>
@@ -68,6 +73,33 @@ export function UsagePage({ api, session }: UsagePageProps) {
           {typeof usage.remaining_minutes === 'number' && (
             <p className="muted small">剩余 {usage.remaining_minutes} 分钟；删除笔记不会退还已处理时长。</p>
           )}
+          <div className="quota-lines muted small">
+            {usage.active_jobs && (
+              <span>
+                并行任务：{usage.active_jobs.active} / {usage.active_jobs.limit}
+                （达到上限时需等待或取消现有任务）
+              </span>
+            )}
+            {usage.daily && usage.daily.limit_minutes > 0 && (
+              <span>
+                今日媒体额度：{usage.daily.used_minutes} / {usage.daily.limit_minutes} 分钟
+                {typeof usage.daily.remaining_minutes === 'number'
+                  ? `，剩余 ${usage.daily.remaining_minutes} 分钟`
+                  : ''}
+                （每日 00:00 UTC 重置）
+              </span>
+            )}
+            {usage.daily && usage.daily.limit_jobs > 0 && (
+              <span>
+                今日任务数：{usage.daily.used_jobs} / {usage.daily.limit_jobs}（每日 00:00 UTC 重置）
+              </span>
+            )}
+            {usage.monthly_jobs && usage.monthly_jobs.limit > 0 && (
+              <span>
+                本月任务数：{usage.monthly_jobs.used} / {usage.monthly_jobs.limit}
+              </span>
+            )}
+          </div>
           {usage.llm && (
             <dl className="settings-details">
               <dt>模型调用</dt>
