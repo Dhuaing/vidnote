@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
-from sqlalchemy import case, delete, select, update
+from sqlalchemy import case, delete, func, literal, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Engine
 
@@ -26,8 +26,11 @@ class InviteCodeRepository:
         code_hash: bytes,
         note: str = "",
         expires_at: datetime | None = None,
+        max_uses: int = 1,
         now: datetime | None = None,
     ) -> dict[str, Any]:
+        if max_uses < 1:
+            raise ValueError("max_uses must be positive")
         with self._engine.begin() as conn:
             row = conn.execute(
                 invite_codes.insert()
@@ -37,6 +40,8 @@ class InviteCodeRepository:
                     note=note[:200],
                     created_at=now or utcnow(),
                     expires_at=expires_at,
+                    max_uses=max_uses,
+                    uses=0,
                     used_at=None,
                     used_by_user_id=None,
                 )
@@ -47,16 +52,24 @@ class InviteCodeRepository:
     def consume(
         self, *, code_hash: bytes, user_id: str, now: datetime | None = None
     ) -> dict[str, Any] | None:
+        """Atomically redeem one use; multi-use codes stay valid until exhausted."""
         ts = now or utcnow()
         with self._engine.begin() as conn:
             row = conn.execute(
                 invite_codes.update()
                 .where(
                     invite_codes.c.code_hash == code_hash,
-                    invite_codes.c.used_at.is_(None),
+                    invite_codes.c.uses < invite_codes.c.max_uses,
                     (invite_codes.c.expires_at.is_(None)) | (invite_codes.c.expires_at > ts),
                 )
-                .values(used_at=ts, used_by_user_id=user_id)
+                .values(
+                    uses=invite_codes.c.uses + 1,
+                    used_at=func.coalesce(invite_codes.c.used_at, ts),
+                    used_by_user_id=func.coalesce(
+                        invite_codes.c.used_by_user_id,
+                        literal(user_id, invite_codes.c.used_by_user_id.type),
+                    ),
+                )
                 .returning(*invite_codes.c)
             ).mappings().one_or_none()
         return row_dict(row)

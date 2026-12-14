@@ -25,6 +25,7 @@ from dva.adapters.db.errors import ActiveJobExistsError, NotFoundError
 from dva.adapters.db.upload_tasks import UploadTasks
 from dva.adapters.media.private_store import MAX_UPLOAD_BYTES, TYPES, PrivateMediaStore, UploadRejected
 from dva.account import AccountDeletionService, ConfirmationMismatch
+from dva.abuse import AdmissionRejected, abuse_from_environment
 from dva.auth import AuthError, AuthRateLimited, AuthService, AuthSettings
 from dva.quota import QuotaExceeded, quota_from_environment
 from dva.usage import GlobalBudgetExceeded, usage_from_environment
@@ -63,7 +64,9 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         raise ValueError("local upload API requires an exact loopback origin")
     quota = quota_from_environment(engine)
     usage_ledger_service = usage_from_environment(engine)
-    tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)), quota=quota)
+    abuse = abuse_from_environment(engine)
+    tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)),
+                        quota=quota, abuse=abuse)
     account_service = AccountDeletionService(engine, tasks.store)
     # Allow an inactive owner's already-requested deletions to resume after a
     # restart. Every user-facing API still checks that the owner is active.
@@ -80,7 +83,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         workspace_id = getattr(request.state, "workspace_id", None)
         if not workspace_id:
             raise HTTPException(403, "WORKSPACE_REQUIRED")
-        return UploadTasks(engine, tasks.store, workspace_id, quota=quota)
+        return UploadTasks(engine, tasks.store, workspace_id, quota=quota, abuse=abuse)
 
     def require_job_owner(request: Request, job: dict) -> dict:
         """Defence in depth: a job must belong to the session user, not just the workspace."""
@@ -177,7 +180,17 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
 
     @app.exception_handler(QuotaExceeded)
     async def quota_exceeded(request, exc):
-        return JSONResponse({"error": {"code": "QUOTA_EXCEEDED", "message": str(exc)}}, status_code=429)
+        return JSONResponse(
+            {"error": {"code": "QUOTA_EXCEEDED", "message": str(exc), "details": exc.details}},
+            status_code=429,
+        )
+
+    @app.exception_handler(AdmissionRejected)
+    async def admission_rejected(request, exc):
+        return JSONResponse(
+            {"error": {"code": exc.code, "message": str(exc), "details": exc.details}},
+            status_code=exc.status,
+        )
 
     @app.exception_handler(GlobalBudgetExceeded)
     async def budget_exceeded(request, exc):
@@ -260,6 +273,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
 
         @app.post("/api/auth/register")
         async def auth_register(request: Request):
+            # A pause also freezes account creation: no new workspace can add cost.
+            await run_in_threadpool(abuse.ensure_open)
             data = await _payload(request)
             user, dev_token = await run_in_threadpool(
                 hosted_auth.register,
@@ -341,6 +356,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
 
     @app.get("/api/session")
     def local_session(request: Request):
+        paused = abuse.paused()
         if hosted_auth is not None:
             user = getattr(request.state, "user", None)
             if user is None:
@@ -353,6 +369,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                         "accounts": True,
                         "usage": quota is not None,
                         "delete_account": True,
+                        "submissions_paused": paused,
                     },
                 }
             token = request.state.session_token
@@ -371,10 +388,12 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                     "accounts": True,
                     "usage": quota is not None,
                     "delete_account": True,
+                    "submissions_paused": paused,
                 },
             }
         tasks.assert_available()
-        return {"csrf_token": csrf, "model_provider": model_provider}
+        return {"csrf_token": csrf, "model_provider": model_provider,
+                "capabilities": {"submissions_paused": paused}}
 
     @app.get("/api/usage")
     def usage(request: Request):
@@ -382,6 +401,9 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             raise HTTPException(404, "NOT_FOUND")
         workspace_id = scoped_tasks(request).workspace_id
         payload = quota.summary(workspace_id=workspace_id)
+        user = getattr(request.state, "user", None)
+        if user is not None:
+            payload.update(abuse.snapshot(workspace_id=workspace_id, owner_id=user["id"]))
         if usage_ledger_service is not None:
             payload["llm"] = usage_ledger_service.summary(workspace_id=workspace_id)
             if usage_ledger_service.policy.global_budget_microunits:
@@ -408,6 +430,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             raise HTTPException(413, "UPLOAD_TOO_LARGE")
         scoped = scoped_tasks(request)
         await run_in_threadpool(scoped.assert_available)
+        await run_in_threadpool(abuse.ensure_open)
         if usage_ledger_service is not None:
             await run_in_threadpool(usage_ledger_service.ensure_budget)
         temporary, stream = tasks.store.temporary()
@@ -544,8 +567,17 @@ def main(argv=None):
                         help="bind address (127.0.0.1 on host; 0.0.0.0 inside loopback-mapped container)")
     parser.add_argument("--origin", default="", help="exact loopback origin (default http://127.0.0.1:<port>)")
     parser.add_argument("--port", type=int, default=int(os.environ.get("DVA_PORT", "8001")))
-    parser.add_argument("--create-invite", nargs="?", const="", default=None,
-                        help="create one invite code in hosted mode and print it once")
+    actions = parser.add_mutually_exclusive_group()
+    actions.add_argument("--create-invite", nargs="?", const="", default=None,
+                         help="create one invite code in hosted mode and print it once")
+    actions.add_argument("--pause", action="store_true",
+                         help="hosted: stop accepting new jobs (workers stop claiming)")
+    actions.add_argument("--resume", action="store_true",
+                         help="hosted: resume accepting new jobs")
+    actions.add_argument("--status", action="store_true",
+                         help="hosted: print the pause switch and abuse limits")
+    parser.add_argument("--invite-uses", type=int, default=1,
+                        help="how many accounts a new invite code may create (default 1)")
     args = parser.parse_args(argv)
     origin = args.origin or os.environ.get("DVA_ORIGIN", "").strip() or f"http://127.0.0.1:{args.port}"
     if args.healthcheck:
@@ -583,7 +615,29 @@ def main(argv=None):
         if args.create_invite is not None:
             if hosted is None:
                 raise RuntimeError("--create-invite requires DVA_HOSTED_ACCOUNTS=1")
-            print(f"DVA_INVITE_CODE={hosted.create_invite(note=args.create_invite)}")
+            if args.invite_uses < 1:
+                raise RuntimeError("--invite-uses must be positive")
+            print(f"DVA_INVITE_CODE={hosted.create_invite(note=args.create_invite, max_uses=args.invite_uses)}")
+            print(f"DVA_INVITE_USES={args.invite_uses}")
+            return 0
+        if args.pause or args.resume or args.status:
+            if hosted is None:
+                raise RuntimeError("abuse controls require DVA_HOSTED_ACCOUNTS=1")
+            guard = abuse_from_environment(engine)
+            if args.pause:
+                guard.set_paused(True, actor="cli")
+                print("DVA_SUBMISSIONS_PAUSED=1")
+            elif args.resume:
+                guard.set_paused(False, actor="cli")
+                print("DVA_SUBMISSIONS_PAUSED=0")
+            else:
+                policy = guard.policy
+                print(f"DVA_SUBMISSIONS_PAUSED={int(guard.paused())}")
+                print(f"DVA_PAUSE_MESSAGE={policy.pause_message}")
+                print(f"DVA_MAX_ACTIVE_JOBS={policy.max_active_jobs}")
+                print(f"DVA_DAILY_JOB_LIMIT={policy.daily_job_limit}")
+                print(f"DVA_DAILY_MEDIA_MINUTES={policy.daily_media_minutes}")
+                print(f"DVA_MONTHLY_JOB_LIMIT={policy.monthly_job_limit}")
             return 0
         root = Path(os.environ.get("DVA_ROOT", ".")).resolve()
         workspace_id = os.environ.get("DVA_WORKSPACE_ID", "").strip()

@@ -15,9 +15,10 @@ from dva.adapters.db.job_artifacts import artifact_id
 
 
 class UploadTasks:
-    def __init__(self, engine, store, workspace_id: str, *, quota=None):
+    def __init__(self, engine, store, workspace_id: str, *, quota=None, abuse=None):
         self.engine, self.store, self.workspace_id = engine, store, workspace_id
         self.quota = quota
+        self.abuse = abuse
         self._last_sweep = 0.0
 
     def owner(self, conn, *, lock=False):
@@ -45,6 +46,15 @@ class UploadTasks:
                     return dict(existing), False
                 # Reserve before inserting so a denial leaves no job or media row.
                 reserved = self.quota.reserve(conn, workspace_id=self.workspace_id, now=now) if self.quota else 0
+                # Abuse caps run under the same owner lock as the insert, so
+                # concurrent admissions cannot exceed the configured slots.
+                # Monthly quota is checked first: when both are exhausted the
+                # user sees the hard allowance, not a transient concurrency cap.
+                if self.abuse is not None:
+                    self.abuse.check_admission(
+                        conn, workspace_id=self.workspace_id, owner_id=owner, now=now,
+                        reserve_seconds=reserved,
+                    )
                 job = conn.execute(analysis_jobs.insert().values(
                     id=jid, workspace_id=self.workspace_id, created_by=owner, source_type="upload",
                     status="queued", stage="queued", progress={}, idempotency_key=request_key,
@@ -62,6 +72,14 @@ class UploadTasks:
             committed = True
             return dict(job), True
         except IntegrityError as exc:
+            # The only remaining unique constraint here is the idempotency key:
+            # a concurrent duplicate submission should return that job, not fail.
+            with self.engine.connect() as conn:
+                existing = conn.execute(select(analysis_jobs).where(
+                    analysis_jobs.c.workspace_id == self.workspace_id,
+                    analysis_jobs.c.idempotency_key == request_key)).mappings().one_or_none()
+            if existing is not None:
+                return dict(existing), False
             raise ActiveJobExistsError("已有进行中的任务，请等待或取消") from exc
         finally:
             # Commit failure leaves no API-visible job; clear the moved file.

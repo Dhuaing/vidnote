@@ -42,7 +42,6 @@ def constraint_name(exc: IntegrityError) -> str:
     text = f"{orig or ''} {exc}"
     for candidate in (
         "uq_users_email_lower",
-        "uq_jobs_one_active_per_owner",
         "uq_jobs_workspace_idempotency",
         "uq_bloggers_workspace_source",
         "uq_videos_workspace_source",

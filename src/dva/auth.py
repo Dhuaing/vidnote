@@ -114,10 +114,17 @@ class AuthService:
         self.throttle = ThrottleRepository(engine)
 
     # ------------------------------------------------------------------ invites
-    def create_invite(self, *, note: str = "", ttl_seconds: int | None = None) -> str:
+    def create_invite(
+        self, *, note: str = "", ttl_seconds: int | None = None, max_uses: int = 1
+    ) -> str:
+        """Issue an invite code; ``max_uses`` allows one raw code to seed N accounts."""
+        if max_uses < 1:
+            raise ValueError("max_uses must be positive")
         raw = new_token()
         expires = utcnow() + timedelta(seconds=ttl_seconds) if ttl_seconds else None
-        self.invites.create(code_hash=token_hash(raw), note=note, expires_at=expires)
+        self.invites.create(
+            code_hash=token_hash(raw), note=note, expires_at=expires, max_uses=max_uses
+        )
         return raw
 
     # ------------------------------------------------------------- registration

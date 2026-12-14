@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from sqlalchemy import (
     BigInteger,
+    Boolean,
     CheckConstraint,
     Column,
     DateTime,
@@ -72,9 +73,13 @@ invite_codes = Table(
     Column("note", String(200), nullable=False, server_default=""),
     Column("created_at", DateTime(timezone=True), nullable=False),
     Column("expires_at", DateTime(timezone=True)),
+    Column("max_uses", Integer, nullable=False, server_default="1"),
+    Column("uses", Integer, nullable=False, server_default="0"),
     Column("used_at", DateTime(timezone=True)),
     Column("used_by_user_id", Uuid(as_uuid=False), ForeignKey("users.id", ondelete="SET NULL")),
     CheckConstraint("length(note) <= 200", name="ck_invite_note_length"),
+    CheckConstraint("max_uses >= 1", name="ck_invite_max_uses"),
+    CheckConstraint("uses >= 0 AND uses <= max_uses", name="ck_invite_uses"),
 )
 Index("idx_invite_codes_used", invite_codes.c.used_at)
 
@@ -100,6 +105,16 @@ auth_throttle = Table(
     Column("window_start", DateTime(timezone=True), nullable=False),
     Column("attempts", Integer, nullable=False, server_default="0"),
     CheckConstraint("attempts >= 0", name="ck_auth_throttle_attempts"),
+)
+
+service_flags = Table(
+    "service_flags",
+    metadata,
+    Column("key", String(64), primary_key=True),
+    Column("value", Boolean, nullable=False, server_default="false"),
+    Column("updated_at", DateTime(timezone=True), nullable=False),
+    Column("updated_by", String(200), nullable=False, server_default=""),
+    CheckConstraint("length(key) <= 64", name="ck_service_flags_key_length"),
 )
 
 workspaces = Table(
@@ -161,10 +176,11 @@ analysis_jobs = Table(
 )
 Index("idx_jobs_claim", analysis_jobs.c.status, analysis_jobs.c.lease_until, analysis_jobs.c.created_at)
 Index("idx_jobs_workspace", analysis_jobs.c.workspace_id, analysis_jobs.c.created_at.desc())
+# Concurrency is enforced by the per-owner admission transaction (row lock on the
+# owner), not by a unique index, so the slot limit stays configurable.
 Index(
-    "uq_jobs_one_active_per_owner",
+    "idx_jobs_active_owner",
     analysis_jobs.c.created_by,
-    unique=True,
     postgresql_where=analysis_jobs.c.status.in_(("queued", "running", "retrying")),
 )
 

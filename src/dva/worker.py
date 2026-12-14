@@ -11,6 +11,7 @@ import threading
 from sqlalchemy import inspect, text
 from sqlalchemy.engine import make_url
 
+from dva.abuse import abuse_from_environment
 from dva.adapters.db import JobRepository, make_postgres_engine, metadata
 from dva.adapters.db.job_artifacts import UploadArtifacts
 from dva.adapters.media.local_upload import LocalUploadExtractor
@@ -65,6 +66,7 @@ def build_worker(engine, *, config_root: Path, media_root: Path):
     quota = quota_from_environment(engine)
     if quota is not None:
         store = QuotaSettlingStore(store, quota)  # type: ignore[assignment]
+    store = PauseAwareStore(store, abuse_from_environment(engine))  # type: ignore[assignment]
     return JobWorker(store, authorize=artifacts.authorize,
                      pipelines={"upload": pipeline.stages()})
 
@@ -102,6 +104,25 @@ class QuotaSettlingStore:
             # A pending settlement must never turn a finished job into a failure.
             log.warning("QUOTA_SETTLEMENT_PENDING job=%s", job["id"])
         return row
+
+
+class PauseAwareStore:
+    """Stops claiming new jobs while the hosted submissions switch is on.
+
+    Already-running jobs finish normally; only the *claim* step is gated, so a
+    pause drains the queue without abandoning leased work.
+    """
+
+    def __init__(self, store, abuse) -> None:
+        self._store, self._abuse = store, abuse
+
+    def claim_next(self, **kwargs):
+        if self._abuse.paused():
+            return None
+        return self._store.claim_next(**kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
 
 
 def main(argv=None) -> int:

@@ -12,7 +12,6 @@ from sqlalchemy.exc import IntegrityError
 
 from dva.adapters.db.core import analysis_jobs
 from dva.adapters.db.errors import (
-    ActiveJobExistsError,
     RepositoryConflictError,
     constraint_name,
     row_dict,
@@ -45,7 +44,8 @@ class JobRepository:
     ) -> tuple[dict[str, Any], bool]:
         """Idempotently create a job or return existing one for ``idempotency_key``.
 
-        Enforces one active job per owner via ``uq_jobs_one_active_per_owner``.
+        Concurrency slots are enforced by the admission transaction in
+        ``UploadTasks`` (owner row lock + policy check), not by this repository.
         """
         now = utcnow()
         job_id = str(uuid4())
@@ -82,15 +82,13 @@ class JobRepository:
             return dict(row), True
         except IntegrityError as exc:
             cname = constraint_name(exc)
-            # PostgreSQL may report either unique index for identical concurrent
-            # submissions. Re-read the request key before reporting owner busy.
-            if cname in ("uq_jobs_workspace_idempotency", "uq_jobs_one_active_per_owner"):
+            # Identical concurrent submissions race on the idempotency key; the
+            # winner's job is the canonical answer for both callers.
+            if cname == "uq_jobs_workspace_idempotency":
                 with self._engine.connect() as conn:
                     existing = conn.execute(existing_stmt).mappings().one_or_none()
                 if existing is not None:
                     return dict(existing), False
-            if cname == "uq_jobs_one_active_per_owner":
-                raise ActiveJobExistsError("用户已有进行中的分析任务") from exc
             raise RepositoryConflictError(str(exc)) from exc
 
     def get_owned(self, *, workspace_id: str, job_id: str) -> dict[str, Any] | None:

@@ -23,8 +23,11 @@ RELEASED = "released"
 class QuotaExceeded(Exception):
     """Raised when the workspace's monthly media allowance is exhausted."""
 
-    def __init__(self, message: str = "本月媒体分析额度已用尽") -> None:
+    def __init__(
+        self, message: str = "本月媒体分析额度已用尽", *, details: dict | None = None
+    ) -> None:
         super().__init__(message)
+        self.details = dict(details or {})
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,15 @@ class QuotaPolicy:
 
 def month_start(now: datetime) -> datetime:
     return datetime(now.year, now.month, 1, tzinfo=timezone.utc)
+
+
+def next_month_start(now: datetime) -> datetime:
+    return datetime(
+        now.year + (1 if now.month == 12 else 0),
+        1 if now.month == 12 else now.month + 1,
+        1,
+        tzinfo=timezone.utc,
+    )
 
 
 def quota_from_environment(engine: Engine) -> "QuotaService | None":
@@ -86,6 +98,8 @@ class QuotaService:
             used = self.used_seconds(conn, workspace_id=workspace_id, now=now)
         return {
             "period": month_start(now).date().isoformat(),
+            "period_end": next_month_start(now).date().isoformat(),
+            "resets_at": next_month_start(now).isoformat(),
             "limit_minutes": self.policy.monthly_minutes,
             "used_minutes": round(used / 60, 2),
             "remaining_minutes": max(0, round((self.policy.monthly_seconds - used) / 60, 2)),
@@ -97,7 +111,16 @@ class QuotaService:
         now = now or utcnow()
         used = self.used_seconds(conn, workspace_id=workspace_id, now=now)
         if used + self.policy.reserve_seconds > self.policy.monthly_seconds:
-            raise QuotaExceeded()
+            raise QuotaExceeded(
+                details={
+                    "limit_minutes": self.policy.monthly_minutes,
+                    "used_minutes": round(used / 60, 2),
+                    "remaining_minutes": max(
+                        0, round((self.policy.monthly_seconds - used) / 60, 2)
+                    ),
+                    "resets_at": next_month_start(now).isoformat(),
+                }
+            )
         return self.policy.reserve_seconds
 
     def record(
