@@ -173,15 +173,29 @@ class QuotaService:
 
     def settle_job(
         self, *, workspace_id: str, job_id: str, status: str, media_seconds: int | None,
+        provider: str | None = None, amount_microunits: int | None = None,
         now: datetime | None = None,
     ) -> None:
-        """Settle on success with the measured duration; release on failure/cancel."""
+        """Settle on success with the measured duration; release on failure/cancel.
+
+        ``provider`` records which ASR actually ran (local fallback vs cloud) and
+        ``amount_microunits`` records its real cost so T4.4 aggregates the ledger
+        instead of assuming the configured provider.
+        """
         if status in ("failed", "cancelled"):
             self.release(workspace_id=workspace_id, job_id=job_id, now=now)
             return
         if status != "succeeded":
             return
         billed = int(media_seconds or 0)
+        values: dict = {
+            "state": SETTLED,
+            "billed_quantity": billed if billed > 0 else usage_ledger.c.billed_quantity,
+        }
+        if provider:
+            values["model"] = provider
+        if amount_microunits is not None:
+            values["amount_microunits"] = int(amount_microunits)
         with self.engine.begin() as conn:
             conn.execute(
                 update(usage_ledger)
@@ -190,8 +204,5 @@ class QuotaService:
                     usage_ledger.c.request_key == f"quota:{job_id}",
                     usage_ledger.c.state == RESERVED,
                 )
-                .values(
-                    state=SETTLED,
-                    billed_quantity=billed if billed > 0 else usage_ledger.c.billed_quantity,
-                )
+                .values(**values)
             )

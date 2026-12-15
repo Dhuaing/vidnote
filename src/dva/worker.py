@@ -18,7 +18,13 @@ from dva.adapters.media.local_upload import LocalUploadExtractor
 from dva.application.jobs import JobWorker
 from dva.application.uploads import UploadPipeline
 from dva.config import load_config, read_secret, resolve_database_url
-from dva.extract.asr_cloud import CloudAsrConfig, asr_provider_from_environment
+from dva.extract.asr_cloud import (
+    CloudAsrConfig,
+    asr_cost_microunits,
+    asr_provider_from_environment,
+    fallback_local_enabled,
+    llm_key_reusable_for_cloud_asr,
+)
 from dva.quota import QuotaService, quota_from_environment
 from dva.usage import UsageLedgerService, usage_from_environment
 
@@ -31,6 +37,15 @@ def build_worker(engine, *, config_root: Path, media_root: Path):
     provider = asr_provider_from_environment()
     if provider == "cloud":
         CloudAsrConfig.from_environment()  # fail fast on invalid cloud settings
+        has_asr_key = bool(read_secret("DVA_ASR_CLOUD_KEY")) or (
+            llm_key_reusable_for_cloud_asr() and bool(read_secret("DVA_LLM_KEY"))
+        )
+        if not has_asr_key:
+            if not fallback_local_enabled():
+                raise RuntimeError(
+                    "cloud ASR requires DVA_ASR_CLOUD_KEY(_FILE) or an allowed DVA_LLM_KEY"
+                )
+            log.warning("CLOUD_ASR_KEY_MISSING → every job will fall back to local ASR")
     log.info("WORKER_ASR_PROVIDER=%s", provider)
 
     def client():
@@ -100,10 +115,20 @@ class QuotaSettlingStore:
             fresh = self._store.get_owned(
                 workspace_id=job["workspace_id"], job_id=job["id"]
             ) or job
-            media_seconds = int((fresh.get("progress") or {}).get("media_seconds") or 0)
+            progress = fresh.get("progress") or {}
+            media_seconds = int(progress.get("media_seconds") or 0)
+            provider = str(progress.get("asr_provider") or "local")
+            usage = progress.get("asr_usage_seconds")
+            billed_seconds = (
+                float(usage) if isinstance(usage, (int, float)) and usage > 0 else media_seconds
+            )
             self._quota.settle_job(
                 workspace_id=job["workspace_id"], job_id=job["id"],
                 status=str(kwargs["status"]), media_seconds=media_seconds,
+                provider=provider,
+                amount_microunits=asr_cost_microunits(
+                    provider=provider, audio_seconds=billed_seconds
+                ),
             )
         except Exception:
             # A pending settlement must never turn a finished job into a failure.

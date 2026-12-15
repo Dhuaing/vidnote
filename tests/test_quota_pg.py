@@ -128,6 +128,20 @@ def test_settlement_bills_measured_seconds(space):
     assert space["client"].get("/api/usage").json()["used_minutes"] == 1.5
 
 
+def test_settlement_records_provider_and_real_cost(space):
+    from dva.quota import QuotaService, QuotaPolicy
+
+    job_id = upload(space).json()["id"]
+    QuotaService(space["engine"], QuotaPolicy(monthly_minutes=2, reserve_minutes=1)).settle_job(
+        workspace_id=space["workspace_id"], job_id=job_id, status="succeeded",
+        media_seconds=60, provider="cloud", amount_microunits=13_200,
+    )
+    row = ledger_row(space, job_id)
+    assert row["state"] == "settled"
+    assert row["model"] == "cloud"
+    assert row["amount_microunits"] == 13_200
+
+
 def test_exhaustion_is_reported(space):
     job_id = upload(space).json()["id"]
     # Consume the whole monthly allowance by settling this job at the cap.

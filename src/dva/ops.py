@@ -241,6 +241,21 @@ class OpsService:
                     func.coalesce(
                         func.sum(usage_ledger.c.billed_quantity).filter(usage_ledger.c.state == RESERVED), 0
                     ).label("media_reserved"),
+                    # Settled rows with a recorded amount carry their real ASR cost
+                    # (cloud metered or local 0); legacy rows without an amount are
+                    # estimated from the configured unit price.
+                    func.coalesce(
+                        func.sum(usage_ledger.c.amount_microunits).filter(and_(
+                            usage_ledger.c.state == SETTLED,
+                            usage_ledger.c.amount_microunits.is_not(None),
+                        )), 0
+                    ).label("media_recorded_cost"),
+                    func.coalesce(
+                        func.sum(usage_ledger.c.billed_quantity).filter(and_(
+                            usage_ledger.c.state == SETTLED,
+                            usage_ledger.c.amount_microunits.is_(None),
+                        )), 0
+                    ).label("media_unpriced_seconds"),
                 ).where(
                     usage_ledger.c.usage_kind == MEDIA_KIND,
                     usage_ledger.c.created_at >= month,
@@ -307,11 +322,14 @@ class OpsService:
 
         media_settled = int(usage_row["media_settled"])
         media_reserved = int(usage_row["media_reserved"])
-        asr_cost = (
-            int(round(_minutes(media_settled) * self.policy.asr_cost_microunits_per_minute))
+        recorded_cost = int(usage_row["media_recorded_cost"])
+        unpriced_seconds = int(usage_row["media_unpriced_seconds"])
+        legacy_estimate = (
+            int(round(unpriced_seconds / 60 * self.policy.asr_cost_microunits_per_minute))
             if self.policy.asr_cost_microunits_per_minute
-            else None
+            else 0
         )
+        asr_cost = recorded_cost + legacy_estimate
         llm_cost = int(llm_totals["cost"])
         budget = self.policy.global_budget_microunits
         oldest_queued = job_row["oldest_queued"]
@@ -348,6 +366,9 @@ class OpsService:
                     "settled_minutes": _minutes(media_settled),
                     "reserved_minutes": _minutes(media_reserved),
                     "cost_microunits": asr_cost,
+                    "recorded_cost_microunits": recorded_cost,
+                    "unpriced_legacy_minutes": _minutes(unpriced_seconds),
+                    "legacy_estimate_microunits": legacy_estimate,
                 },
                 "llm": {
                     "calls": int(llm_totals["calls"]),

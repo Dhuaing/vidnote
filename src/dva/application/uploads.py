@@ -28,14 +28,26 @@ class UploadPipeline:
                                 full_text=raw["full_text"], segments=raw["segments"])
         ocr = [OcrFrame.model_validate(o) for o in raw["ocr"]]
         ctx.check_cancelled()
+        asr_provider = str(raw.get("asr_provider") or "local")
+        usage = raw.get("asr_usage_seconds")
+        asr_usage_seconds = float(usage) if isinstance(usage, (int, float)) and usage > 0 else None
         self.artifacts.save_extraction(ctx.job, {
             "full_text": transcript.full_text, "segments": [s.model_dump() for s in transcript.segments],
             "ocr": [o.model_dump() for o in ocr],
         })
+        # Persist the provider actually used (cloud vs local fallback) so quota
+        # settlement can record real ASR cost instead of assuming the configured
+        # provider. Pulse happens after the stage returns.
+        ctx.progress["asr_provider"] = asr_provider
+        if asr_usage_seconds is not None:
+            ctx.progress["asr_usage_seconds"] = asr_usage_seconds
         # Media duration feeds quota settlement; 0 keeps the reservation untouched.
         media_seconds = int(raw.get("duration_seconds") or 0)
         if media_seconds > 0:
             ctx.progress["media_seconds"] = media_seconds
+        # Persist before returning: a crash after artifact save must not lose the
+        # provider actually used (settlement would otherwise under/over-bill).
+        ctx.pulse()
 
     def knowledge(self, ctx):
         if self.artifacts.has_knowledge(ctx.job):

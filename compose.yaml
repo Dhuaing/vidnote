@@ -121,6 +121,10 @@ services:
       DVA_ASR_CLOUD_TIMEOUT_SECONDS: ${DVA_ASR_CLOUD_TIMEOUT_SECONDS:-120}
       DVA_ASR_CLOUD_MAX_RETRIES: ${DVA_ASR_CLOUD_MAX_RETRIES:-2}
       DVA_ASR_CLOUD_FALLBACK_LOCAL: ${DVA_ASR_CLOUD_FALLBACK_LOCAL:-1}
+      # Dedicated ASR key (preferred); empty means "same-provider LLM key only".
+      DVA_ASR_CLOUD_KEY: ${DVA_ASR_CLOUD_KEY:-}
+      # Cross-provider LLM-key reuse is refused unless this is 1.
+      DVA_ASR_CLOUD_ALLOW_LLM_KEY: ${DVA_ASR_CLOUD_ALLOW_LLM_KEY:-0}
     volumes:
       - dva_private_media:/var/lib/dva/private_media
       - dva_app_data:/var/lib/dva/data

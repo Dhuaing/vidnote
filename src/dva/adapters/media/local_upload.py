@@ -72,8 +72,14 @@ class LocalUploadExtractor:
             # (never written to disk or logged) and the parent keeps the only
             # long-lived copy.
             from dva.config import read_secret
+            from dva.extract.asr_cloud import llm_key_reusable_for_cloud_asr
 
-            key = read_secret("DVA_LLM_KEY")
+            # Prefer a dedicated ASR key; only fall back to the LLM key when the
+            # endpoints are the same provider or the operator explicitly allows it
+            # (prevents sending a DeepSeek key to the Aliyun ASR endpoint).
+            key = read_secret("DVA_ASR_CLOUD_KEY")
+            if not key and llm_key_reusable_for_cloud_asr():
+                key = read_secret("DVA_LLM_KEY")
             if key:
                 env["DVA_ASR_CLOUD_KEY"] = key
         with tempfile.TemporaryDirectory(prefix="extract-", dir=work) as folder:

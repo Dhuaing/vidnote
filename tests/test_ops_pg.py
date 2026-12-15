@@ -198,8 +198,12 @@ def test_metrics_aggregate_backlog_leases_media_cost_and_auth(ops_spaces):
 
     cost = metrics["cost"]
     assert cost["month"] == space["now"].date().replace(day=1).isoformat()
-    assert cost["asr"] == {"settled_minutes": 2.0, "reserved_minutes": 1.0,
-                           "cost_microunits": 200}
+    assert cost["asr"] == {
+        "settled_minutes": 2.0, "reserved_minutes": 1.0,
+        "cost_microunits": 200,          # legacy row without a recorded amount
+        "recorded_cost_microunits": 0, "unpriced_legacy_minutes": 2.0,
+        "legacy_estimate_microunits": 200,
+    }
     assert cost["llm"]["calls"] == 3
     assert cost["llm"]["cost_microunits"] == 6000
     assert cost["llm"]["by_model"][0] == {
@@ -219,13 +223,38 @@ def test_metrics_aggregate_backlog_leases_media_cost_and_auth(ops_spaces):
     assert report["healthy"] is False
 
 
-def test_cost_split_without_asr_price_stays_unknown(ops_spaces):
+def test_cost_split_without_asr_price_reports_zero_estimate(ops_spaces):
     space = ops_spaces()
     report = OpsService(space["engine"], _policy(asr_cost_microunits_per_minute=0)).report(
         now=space["now"]
     )
-    assert report["metrics"]["cost"]["asr"]["settled_minutes"] == 2.0
-    assert report["metrics"]["cost"]["asr"]["cost_microunits"] is None
+    asr = report["metrics"]["cost"]["asr"]
+    assert asr["settled_minutes"] == 2.0
+    # No recorded amount and a 0 unit price: legacy rows estimate to 0, not null.
+    assert asr["unpriced_legacy_minutes"] == 2.0
+    assert asr["legacy_estimate_microunits"] == 0
+    assert asr["cost_microunits"] == 0
+
+
+def test_asr_cost_prefers_recorded_ledger_amount(ops_spaces):
+    space = ops_spaces(scenario=False)
+    job_id = space["job_ids"]["queued_old"]
+    with space["engine"].begin() as conn:
+        conn.execute(usage_ledger.insert().values(
+            id=str(uuid4()), workspace_id=space["workspace_id"], job_id=job_id,
+            usage_kind="media", provider="platform", model="cloud",
+            input_tokens=0, cached_tokens=0, output_tokens=0,
+            amount_microunits=4_400, state="settled", billed_quantity=120,
+            billed_unit="second", request_key=f"quota:{uuid4()}", created_at=space["now"],
+        ))
+
+    report = OpsService(space["engine"], _policy()).report(now=space["now"])
+    asr = report["metrics"]["cost"]["asr"]
+    # Recorded cloud cost wins over minutes × configured price (100/min).
+    assert asr["recorded_cost_microunits"] == 4_400
+    assert asr["legacy_estimate_microunits"] == 0
+    assert asr["unpriced_legacy_minutes"] == 0.0
+    assert asr["cost_microunits"] == 4_400
 
 
 def test_auth_hotness_uses_login_limits_not_the_alert_threshold(ops_spaces):

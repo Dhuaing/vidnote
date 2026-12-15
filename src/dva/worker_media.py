@@ -50,6 +50,12 @@ def extract(source: Path, output: Path, config_root: Path):
     from dva.extract.media import find_ffmpeg
     from dva.extract.ocr_frames import run as ocr_run
 
+    # Take the cloud key out of the process environment before any untrusted
+    # media parsing (av.open / ffmpeg). It is kept in memory only for the WS call.
+    cloud_key = os.environ.pop(KEY_ENV, "")
+    for secret_name in ("DVA_LLM_KEY", "DVA_LLM_KEY_FILE", "DVA_ASR_CLOUD_KEY_FILE"):
+        os.environ.pop(secret_name, None)
+
     cfg = replace(load_config(config_root), asr_model="small", asr_compute="int8")
     ffmpeg = find_ffmpeg(cfg)
     # PyAV already comes with faster-whisper; metadata probing requires no
@@ -78,7 +84,13 @@ def extract(source: Path, output: Path, config_root: Path):
         "-map", "0:v:0", "-t", "7200", "-frames:v", "30", "-vf", "fps=0.5",
         "-threads", "1", str(frames),
     ]
-    subprocess.run(command, check=True, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    # Defense in depth: ffmpeg must never inherit model/ASR credentials.
+    ffmpeg_env = {
+        key: value for key, value in os.environ.items()
+        if key.upper() not in ("DVA_ASR_CLOUD_KEY", "DVA_LLM_KEY", "DVA_LLM_KEY_FILE")
+    }
+    subprocess.run(command, check=True, timeout=600, env=ffmpeg_env,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
     provider = "local"
     usage_seconds = None
@@ -89,7 +101,7 @@ def extract(source: Path, output: Path, config_root: Path):
                 cloud = transcribe_cloud(
                     wav,
                     config=CloudAsrConfig.from_environment(),
-                    api_key=(os.environ.get(KEY_ENV) or "").strip(),
+                    api_key=cloud_key.strip(),
                 )
                 transcript, usage_seconds = cloud.transcript, cloud.usage_seconds
             except Exception:
