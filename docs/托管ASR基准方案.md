@@ -119,5 +119,6 @@ RPM 100。来源：[qwen3-asr-flash 模型价格](https://help.aliyun.com/zh/mod
   成本 ¥1.584/用户/月；适合噪声大或 CPU 紧张的部署。RPM 100 对邀请制 beta 足够。
 - 成本口径：`DVA_ASR_COST_MICROUNITS_PER_MINUTE=0`（本机模式，默认）；
   切到云模式时设 **13200**，T4.4 的 ASR 成本分项即为真实值。
-- 尚未实现：`DVA_ASR_PROVIDER=local|cloud` 开关、云 ASR 适配器、超时/重试/并发上限与队列 SLA；
-  这些属于 T4.1 的实现项，不在本轮基准范围内。
+- **T4.1 已实现**：`DVA_ASR_PROVIDER=local|cloud`、Paraformer 实时 WebSocket 适配器
+  （句级时间戳）、超时/重试/回退与成本口径，见 `托管ASR生产配置.md`；真容器云模式
+  G2 端到端 30.1 s、峰值 RSS 0.755 GiB。

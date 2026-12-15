@@ -142,4 +142,6 @@ powershell -File scripts/g2_restart_test.ps1   # 期望 attempts 1→2 后 succe
   因此 T4.4 的 ASR 成本分项保持 `null`。
   - 追加（2026-12-15）：云 ASR 对比已完成（DashScope `qwen3-asr-flash`，官方
     ¥0.00022/秒；30s/2m/5m 墙钟 1.83/3.98/11.91 s）。决策为**本机 CPU 默认、云 ASR 可选**；
-    云模式成本口径 13,200 micro-units/分钟，本机模式仍为 0。详见 `托管ASR基准方案.md`。
+    云模式成本口径 13,200 micro-units/分钟，本机模式仍为 0。T4.1 已实现
+    `DVA_ASR_PROVIDER=local|cloud`（云模式 G2 30.1 s、峰值 RSS 0.755 GiB），
+    详见 `托管ASR生产配置.md`。
