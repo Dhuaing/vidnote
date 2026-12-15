@@ -629,6 +629,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                     details={"max_videos": cap},
                 )
         effective_max = requested_max if requested_max is not None else cap
+        # Reject exhausted/busy Hosted users before spawning a 45s yt-dlp discovery child.
+        await run_in_threadpool(scoped.preflight_admission, enforce_active_slot=is_hosted)
 
         entries = await run_in_threadpool(
             discover_fn,

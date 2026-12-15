@@ -21,10 +21,12 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Callable
 from urllib.parse import urljoin, urlsplit
@@ -32,12 +34,17 @@ import urllib.error
 import urllib.request
 
 from vidnote.adapters.media.private_store import MAX_UPLOAD_BYTES
+from vidnote.application.jobs import RetryableJobError
 
-_URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"'\]）)】》]+", re.IGNORECASE)
-_TRAILING_PUNCT = ".,;:!?，。；：！？、）】》」』\"'"
+# Strict RFC 3986 ASCII URL characters so CJK share text immediately glued after a
+# Douyin/Bilibili link (e.g. "https://v.douyin.com/abc/复制打开抖音") never gets absorbed.
+_URL_IN_TEXT_RE = re.compile(r"https?://[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+", re.IGNORECASE)
+_TRAILING_PUNCT = ".,;:!?\"')]"
 _BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".localdomain", ".internal")
 _BLOCKED_EXACT_HOSTS = frozenset({"localhost", "metadata.google.internal", "metadata"})
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+_MAX_DISCOVER_STDOUT_BYTES = 16 * 1024 * 1024  # 16 MiB cap on --dump-single-json
+_MAX_STDERR_BYTES = 64 * 1024                  # 64 KiB cap on diagnostic stderr
 
 _CLEAN_SUBPROCESS_ENV = frozenset({
     "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE",
@@ -259,7 +266,7 @@ def resolve_safe_redirects(
     for _ in range(max_hops):
         req = urllib.request.Request(current, headers=headers, method="HEAD")
         try:
-            with opener.open(req, timeout=timeout) as resp:
+            with opener.open(req, timeout=timeout):
                 return current
         except urllib.error.HTTPError as exc:
             if exc.code in (301, 302, 303, 307, 308):
@@ -267,14 +274,17 @@ def resolve_safe_redirects(
                 if not location:
                     return current
                 next_url = urljoin(current, location.strip())
+                # MUST NOT be swallowed: an SSRF redirect must abort immediately.
                 current = validate_public_url(next_url, resolve_dns=True, resolver=resolver)
                 continue
             # Some sites reject HEAD (405/403) while yt-dlp handles GET cleanly.
             return current
-        except Exception:
-            # Let yt-dlp attempt the already SSRF-validated URL if HEAD times out or resets.
+        except UrlIngestRejected:
+            raise
+        except (urllib.error.URLError, OSError, TimeoutError):
+            # Network reset/timeout on HEAD: fall through with already-validated URL.
             return current
-    return current
+    raise UrlIngestRejected("链接重定向次数过多，已中止访问。", code="UNSAFE_URL", status=422)
 
 
 def _clean_env() -> dict[str, str]:
@@ -300,43 +310,109 @@ def _kill_proc(proc: subprocess.Popen) -> None:
         pass
 
 
+def _dir_bytes(path: Path) -> int:
+    total = 0
+    try:
+        for child in path.rglob("*"):
+            if child.is_file() and not child.is_symlink():
+                try:
+                    total += child.stat().st_size
+                except OSError:
+                    continue
+    except OSError:
+        return total
+    return total
+
+
 def _run_ytdlp(
     args: list[str],
     *,
     timeout: float,
     capture_stdout: bool = False,
     cancel_check: Callable[[], None] | None = None,
+    cookies_file: Path | None = None,
+    watch_dir: Path | None = None,
+    max_dir_bytes: int | None = None,
 ) -> tuple[int, str, str]:
-    cmd = [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-exec", "--no-warnings", *args]
-    proc = subprocess.Popen(
-        cmd,
-        env=_clean_env(),
-        stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        start_new_session=os.name != "nt",
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    """Run yt-dlp with file-backed stdout/stderr (no OS pipe deadlock) and disk bounds."""
+    with tempfile.TemporaryDirectory(prefix="ytdlp-io-") as io_dir:
+        io_root = Path(io_dir)
+        stdout_path = io_root / "stdout.txt"
+        stderr_path = io_root / "stderr.txt"
+        cmd = [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-exec", "--no-warnings"]
+        if cookies_file is not None and cookies_file.is_file():
+            # Copy read-only secret cookies to a disposable temp copy so yt-dlp's
+            # save-on-exit never fails with PermissionError or mutates /run/secrets.
+            tmp_cookies = io_root / "cookies.txt"
+            shutil.copyfile(cookies_file, tmp_cookies)
+            try:
+                os.chmod(tmp_cookies, 0o600)
+            except OSError:
+                pass
+            cmd += ["--cookies", str(tmp_cookies)]
+        cmd.extend(args)
+
+        out_fh = stdout_path.open("wb") if capture_stdout else None
+        err_fh = stderr_path.open("wb")
+        proc: subprocess.Popen | None = None
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                env=_clean_env(),
+                stdout=out_fh if out_fh is not None else subprocess.DEVNULL,
+                stderr=err_fh,
+                start_new_session=os.name != "nt",
+                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+            )
+            deadline = time.monotonic() + timeout
+            while proc.poll() is None:
+                if cancel_check is not None:
+                    cancel_check()
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("yt-dlp timed out")
+                if watch_dir is not None and max_dir_bytes is not None:
+                    if _dir_bytes(watch_dir) > max_dir_bytes:
+                        raise UrlIngestRejected(
+                            "下载视频体积超出允许范围（≤ 200MiB）。",
+                            code="URL_TOO_LARGE",
+                            status=413,
+                        )
+                time.sleep(0.1)
+            rc = int(proc.returncode or 0)
+        finally:
+            if proc is not None and proc.poll() is None:
+                _kill_proc(proc)
+            if out_fh is not None:
+                out_fh.close()
+            err_fh.close()
+
+        out = ""
+        if capture_stdout and stdout_path.is_file():
+            with stdout_path.open("rb") as fh:
+                out = fh.read(_MAX_DISCOVER_STDOUT_BYTES).decode("utf-8", errors="replace")
+        err = ""
+        if stderr_path.is_file():
+            with stderr_path.open("rb") as fh:
+                err = fh.read(_MAX_STDERR_BYTES).decode("utf-8", errors="replace")
+        return rc, out, err
+
+
+def _is_transient_fetch_error(stderr: str) -> bool:
+    low = (stderr or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "timed out",
+            "connection reset",
+            "temporary failure",
+            "http error 502",
+            "http error 503",
+            "http error 504",
+            "http error 429",
+            "too many requests",
+            "remote end closed connection",
+        )
     )
-    deadline = time.monotonic() + timeout
-    try:
-        while proc.poll() is None:
-            if cancel_check is not None:
-                cancel_check()
-            if time.monotonic() >= deadline:
-                raise TimeoutError("yt-dlp timed out")
-            time.sleep(0.1)
-        out = proc.stdout.read() if capture_stdout and proc.stdout else ""
-        err = proc.stderr.read() if proc.stderr else ""
-        return int(proc.returncode or 0), out, err
-    finally:
-        if proc.poll() is None:
-            _kill_proc(proc)
-        if proc.stdout:
-            proc.stdout.close()
-        if proc.stderr:
-            proc.stderr.close()
 
 
 def _friendly_fetch_error(stderr: str) -> tuple[str, str]:
@@ -353,6 +429,36 @@ def _friendly_fetch_error(stderr: str) -> tuple[str, str]:
     if "private video" in low or "unavailable" in low:
         return "URL_UNAVAILABLE", "目标视频不可用或非公开内容"
     return "URL_FETCH_FAILED", "链接视频读取失败，请确认链接可公开访问或下载后本地上传"
+
+
+def _iter_flat_entries(node: object):
+    """Flatten nested yt-dlp playlist/channel tab structures (e.g. YouTube @handle)."""
+    if not isinstance(node, dict):
+        return
+    entries = node.get("entries")
+    if isinstance(entries, list):
+        for child in entries:
+            yield from _iter_flat_entries(child)
+    else:
+        yield node
+
+
+def _extract_entry_url(item: dict) -> str:
+    raw = str(
+        item.get("webpage_url") or item.get("original_url") or item.get("url") or ""
+    ).strip()
+    if raw.startswith(("http://", "https://")):
+        return raw
+    # yt-dlp --flat-playlist emits bare video IDs for YouTube/Bilibili entries.
+    vid = raw or str(item.get("id") or "").strip()
+    ie_key = str(item.get("ie_key") or item.get("extractor_key") or "").strip().lower()
+    if not vid or "/" in vid or " " in vid:
+        return ""
+    if ie_key == "youtube":
+        return f"https://www.youtube.com/watch?v={vid}"
+    if ie_key in ("bilibili", "bilibilianthology"):
+        return f"https://www.bilibili.com/video/{vid}"
+    return ""
 
 
 def discover_collection(
@@ -372,12 +478,15 @@ def discover_collection(
     args = ["--flat-playlist", "--dump-single-json", "--skip-download"]
     if max_videos is not None and max_videos > 0:
         args += ["--playlist-end", str(int(max_videos))]
-    if cookies_file is not None and cookies_file.is_file():
-        args += ["--cookies", str(cookies_file)]
-    args.append(safe_url)
+    args += ["--", safe_url]
 
     try:
-        rc, out, err = _run_ytdlp(args, timeout=timeout, capture_stdout=True)
+        rc, out, err = _run_ytdlp(
+            args,
+            timeout=timeout,
+            capture_stdout=True,
+            cookies_file=cookies_file,
+        )
     except TimeoutError as exc:
         raise UrlIngestRejected("解析合集/主页链接超时，请稍后重试或改用单条视频链接。", code="URL_TIMEOUT", status=504) from exc
 
@@ -390,24 +499,11 @@ def discover_collection(
     except json.JSONDecodeError as exc:
         raise UrlIngestRejected("未能解析出视频列表，请检查链接是否有效。", code="URL_FETCH_FAILED", status=422) from exc
 
-    raw_entries = payload.get("entries")
-    candidates: list[dict] = list(raw_entries) if isinstance(raw_entries, list) else [payload]
-
     results: list[dict[str, str]] = []
     seen: set[str] = set()
-    for item in candidates:
-        if not isinstance(item, dict):
-            continue
-        entry_url = (
-            item.get("webpage_url")
-            or item.get("original_url")
-            or item.get("url")
-            or ""
-        )
-        entry_url = str(entry_url).strip()
+    for item in _iter_flat_entries(payload):
+        entry_url = _extract_entry_url(item)
         if not entry_url:
-            continue
-        if not entry_url.startswith(("http://", "https://")):
             continue
         try:
             validated = validate_public_url(entry_url, resolve_dns=False)
@@ -447,26 +543,44 @@ def download_video_url(
     args = [
         "--no-playlist",
         "--max-filesize", str(int(max_bytes)),
-        "--match-filter", f"duration <= {int(max_duration)}",
+        # Reject livestreams; use <=? so direct MP4s with unknown pre-download
+        # duration still proceed (PyAV enforces 0 < duration <= 7200 afterward).
+        "--match-filter", f"!is_live & duration <=? {int(max_duration)}",
         "-f", "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]/bv*[height<=1080]+ba/b",
         "--merge-output-format", "mp4",
         "--remux-video", "mp4",
         "--write-info-json",
         "-o", out_tpl,
+        "--",
+        safe_url,
     ]
-    if cookies_file is not None and cookies_file.is_file():
-        args += ["--cookies", str(cookies_file)]
-    args.append(safe_url)
 
-    rc, _out, err = _run_ytdlp(args, timeout=timeout, capture_stdout=False, cancel_check=cancel_check)
+    try:
+        rc, _out, err = _run_ytdlp(
+            args,
+            timeout=timeout,
+            capture_stdout=False,
+            cancel_check=cancel_check,
+            cookies_file=cookies_file,
+            watch_dir=dest_dir,
+            max_dir_bytes=int(max_bytes * 2.5),
+        )
+    except TimeoutError as exc:
+        raise RetryableJobError("video link download timed out") from exc
+
     if rc != 0:
+        if _is_transient_fetch_error(err):
+            raise RetryableJobError("transient error while fetching video url")
         code, message = _friendly_fetch_error(err)
         raise UrlIngestRejected(message, code=code, status=422)
 
     mp4_candidates = sorted(dest_dir.glob("video*.mp4"))
     if not mp4_candidates:
-        # Fallback if a video skipped download due to match-filter (e.g. > 2h or > 200MiB)
-        if "does not pass filter" in (err or "").lower():
+        # Fallback if a video skipped download due to match-filter (e.g. live or > 2h)
+        low_err = (err or "").lower()
+        if "does not pass filter" in low_err:
+            if "is_live" in low_err:
+                raise UrlIngestRejected("暂不支持抓取进行中的直播流。", code="URL_UNSUPPORTED", status=422)
             raise UrlIngestRejected("目标视频超过单条最长 2 小时限制。", code="URL_TOO_LONG", status=422)
         code, message = _friendly_fetch_error(err)
         raise UrlIngestRejected(message, code=code, status=422)

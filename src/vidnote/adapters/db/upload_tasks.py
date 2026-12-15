@@ -158,6 +158,19 @@ class UploadTasks:
         with self.engine.connect() as conn:
             return self.owner(conn)
 
+    def preflight_admission(self, *, enforce_active_slot: bool = True) -> None:
+        """Read-only admission check before expensive collection discovery."""
+        now = datetime.now(timezone.utc)
+        with self.engine.connect() as conn:
+            owner = self.owner(conn, lock=False)
+            reserved = self.quota.reserve(conn, workspace_id=self.workspace_id, now=now) if self.quota else 0
+            if self.abuse is not None:
+                self.abuse.check_admission(
+                    conn, workspace_id=self.workspace_id, owner_id=owner, now=now,
+                    reserve_seconds=reserved,
+                    enforce_active_slot=enforce_active_slot,
+                )
+
     def get(self, job_id):
         with self.engine.connect() as conn:
             self.owner(conn)

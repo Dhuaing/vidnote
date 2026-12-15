@@ -25,7 +25,11 @@ from vidnote.auth import AuthService, AuthSettings
 from vidnote.extract.url_ingest import (
     UrlIngestPolicy,
     UrlIngestRejected,
+    _extract_entry_url,
+    _iter_flat_entries,
+    _run_ytdlp,
     extract_url_from_text,
+    resolve_safe_redirects,
     url_ingest_policy_from_environment,
     validate_public_url,
 )
@@ -43,9 +47,112 @@ def test_extract_url_from_douyin_and_bilibili_share_text() -> None:
     bili_share = "推荐这个视频（https://www.bilibili.com/video/BV1xx411c7mD）。"
     assert extract_url_from_text(bili_share) == "https://www.bilibili.com/video/BV1xx411c7mD"
 
+    # CJK text immediately glued after URL with zero space must not be absorbed
+    glued = "https://v.douyin.com/iRNBho6u/复制打开抖音看作品"
+    assert extract_url_from_text(glued) == "https://v.douyin.com/iRNBho6u/"
+
     with pytest.raises(UrlIngestRejected) as exc:
         extract_url_from_text("这里没有任何链接")
     assert exc.value.code == "INVALID_URL"
+
+
+def test_resolve_safe_redirects_does_not_swallow_ssrf_and_caps_hops(monkeypatch) -> None:
+    import urllib.error
+    from email.message import Message
+
+    def _redirect_err(url: str, location: str) -> urllib.error.HTTPError:
+        hdrs = Message()
+        hdrs["Location"] = location
+        return urllib.error.HTTPError(url, 302, "Found", hdrs, None)
+
+    class _SsrfOpener:
+        def open(self, req, timeout=10.0):
+            raise _redirect_err(req.full_url, "http://169.254.169.254/latest/meta-data/")
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *a, **kw: _SsrfOpener())
+    with pytest.raises(UrlIngestRejected) as exc:
+        resolve_safe_redirects(
+            "https://v.douyin.com/ssrf-hop/",
+            resolver=lambda host, port: ["93.184.216.34"],
+        )
+    assert exc.value.code == "UNSAFE_URL"
+
+    class _LoopOpener:
+        def open(self, req, timeout=10.0):
+            raise _redirect_err(req.full_url, "https://v.douyin.com/next-hop/")
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *a, **kw: _LoopOpener())
+    with pytest.raises(UrlIngestRejected) as exc2:
+        resolve_safe_redirects(
+            "https://v.douyin.com/start/",
+            max_hops=2,
+            resolver=lambda host, port: ["93.184.216.34"],
+        )
+    assert exc2.value.code == "UNSAFE_URL"
+
+
+def test_nested_channel_entries_and_bare_ids_flattened() -> None:
+    nested = {
+        "entries": [
+            {
+                "title": "Videos",
+                "entries": [
+                    {"id": "dQw4w9WgXcQ", "url": "dQw4w9WgXcQ", "ie_key": "Youtube", "title": "YT 1"},
+                    {"id": "BV1xx411c7mD", "ie_key": "BiliBili", "title": "B站 1"},
+                ],
+            },
+            {
+                "title": "Shorts",
+                "entries": [
+                    {"webpage_url": "https://www.douyin.com/video/123456", "title": "DY 1"},
+                ],
+            },
+        ]
+    }
+    urls = [_extract_entry_url(item) for item in _iter_flat_entries(nested)]
+    assert urls == [
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://www.bilibili.com/video/BV1xx411c7mD",
+        "https://www.douyin.com/video/123456",
+    ]
+
+
+def test_run_ytdlp_handles_large_stdout_without_pipe_deadlock_and_copies_readonly_cookies(
+    tmp_path, monkeypatch
+) -> None:
+    import subprocess as _subprocess
+    import sys as _sys
+
+    ro_cookies = tmp_path / "ro_cookies.txt"
+    ro_cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+    seen_cmd: list[str] = []
+
+    real_popen = _subprocess.Popen
+
+    def fake_popen(cmd, **kwargs):
+        seen_cmd[:] = list(cmd)
+        # Emit > 200 KiB to stdout & > 80 KiB to stderr (would deadlock OS pipes if piped!)
+        script = (
+            "import sys; "
+            "sys.stdout.write('x' * 220000); sys.stdout.flush(); "
+            "sys.stderr.write('e' * 90000); sys.stderr.flush()"
+        )
+        return real_popen([_sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr("vidnote.extract.url_ingest.subprocess.Popen", fake_popen)
+    rc, out, err = _run_ytdlp(
+        ["--", "https://example.com/v"],
+        timeout=10.0,
+        capture_stdout=True,
+        cookies_file=ro_cookies,
+    )
+    assert rc == 0
+    assert len(out) == 220000
+    assert len(err) == 64 * 1024  # diagnostic stderr bounded to 64 KiB
+    # Original read-only cookies file path is never handed directly to yt-dlp
+    assert "--cookies" in seen_cmd
+    passed_cookie = seen_cmd[seen_cmd.index("--cookies") + 1]
+    assert Path(passed_cookie) != ro_cookies
 
 
 def test_validate_public_url_blocks_ssrf_and_allows_public_ip() -> None:
@@ -318,6 +425,34 @@ def test_pg_url_ingest_selfhosted_unlimited_vs_hosted_capped_and_worker_fetch(
         assert h_body["admitted"] == 2
         assert h_body["skipped_by_limit"] == 1
         assert h_body["limit_message"]
+
+        # Preflight check: now that both active slots (2/2) are occupied, another collection
+        # request MUST be rejected 429 BEFORE invoking discover_fn (prevents yt-dlp DoS).
+        discover_calls = 0
+
+        def counting_discover(*a, **kw):
+            nonlocal discover_calls
+            discover_calls += 1
+            return fake_discover(*a, **kw)
+
+        hosted_app2 = web.create_app(
+            engine,
+            media_root=tmp_path / "hosted_media",
+            workspace_id=ws["id"],
+            cleanup_interval=0,
+            hosted_auth=auth,
+            url_discoverer=counting_discover,
+            url_validator=fake_validate,
+        )
+        hc2 = TestClient(hosted_app2, base_url="http://127.0.0.1:8001")
+        hc2.cookies.set("vidnote_session", login.cookies.get("vidnote_session"))
+        busy_col = hc2.post(
+            "/api/links",
+            json={"text": "https://space.bilibili.com/99999", "mode": "collection"},
+            headers={"Origin": "http://127.0.0.1:8001", "X-CSRF-Token": h_csrf},
+        )
+        assert busy_col.status_code == 429
+        assert discover_calls == 0
     finally:
         engine.dispose()
         with admin.begin() as conn:
