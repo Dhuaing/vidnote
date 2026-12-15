@@ -50,7 +50,7 @@ Linux 容器（`dva-selfhosted:local`，Python 3.12-slim，Compose `cpus=2.0`、
 | --- | --- | --- |
 | 样片 | 20.70 s MP4（H.264 640×360 + AAC 22.05 kHz 单声道，中文 TTS） | `scripts/make_g2_video.py` 生成 |
 | extract 墙钟 | **≈16 s（0.77× 实时）** | ffmpeg 抽音/抽 30 帧 + whisper small/int8 + RapidOCR 30 帧；模型已缓存 |
-| 容器峰值 RSS | **1.00 GiB**（cgroup `memory.peak=1,075,081,216 B`） | 1 s 采样最大 974 MiB、均值 351 MiB |
+| 容器峰值 RSS | **1.00–1.39 GiB**（两次独立容器运行 cgroup `memory.peak`） | 1 s 采样最大 974 MiB、均值 351 MiB |
 | 子进程 VAS 峰值 | **9.13 GiB**（线程收敛后；未收敛 15.83 GiB） | ASR 2 线程 + OCR 1 线程 |
 | 线程数 | ASR 37 / 合计 69（未收敛 119） | `RLIMIT_AS` 校准依据 |
 | 识别质量 | 中文口播可读；OCR 命中烧录标题/步骤/时间码 | 短样本，仅作链路验证 |

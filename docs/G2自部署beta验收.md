@@ -81,7 +81,7 @@ TTS 中文口播 + 画面内烧录中文文本，脚本 `scripts/make_g2_video.p
 | 真实 ASR | ✅ whisper small/int8（2 线程）转写成功，中文文本可读：`今天分享一个排查问题的办法…` |
 | 真实 OCR | ✅ RapidOCR 识别出烧录文本：`DVA G2·容器冒烟样片`、`最小复现输入`、`语音转写 + 画面文字提取`、时间码 |
 | 媒体时长 | ✅ `progress.media_seconds=20`（与 20.70 s 一致） |
-| 容器峰值内存 | ✅ cgroup `memory.peak=1,075,081,216 B ≈ 1.00 GiB`；1 s 采样最大 974 MiB、均值 351 MiB（脚本 `scripts/g2_smoke.py` + `docker stats`） |
+| 容器峰值内存 | ✅ cgroup `memory.peak` 1.00–1.39 GiB（两次独立容器运行）；1 s 采样最大 974 MiB、均值 351 MiB（脚本 `scripts/g2_smoke.py` + `docker stats`） |
 | extract 耗时 | ✅ 约 16 s（20.7 s 视频、缓存已预热模型、2 线程） |
 | **knowledge 阶段** | ⏳ 使用占位 Key 时按预期在 knowledge 阶段失败（`JOB_FAILED`，`completed_stages=["extract"]`）；**待真实 `DVA_LLM_KEY` 后复跑并验证精读/原文溯源/导出** |
 | 重启中断接管 | ✅ extract 进行中 `docker compose restart worker`；约 60 s 租约到期后接管：`attempts 1→2`，重新抽取并在 76.6 s 完成 extract（`completed_stages=["extract"]`）；日志两次 `WORKER_STARTED` |
