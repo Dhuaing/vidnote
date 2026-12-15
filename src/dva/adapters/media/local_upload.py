@@ -59,6 +59,7 @@ class LocalUploadExtractor:
         # Do not pass the database URL, model API key, cookies or unrelated secrets.
         allowed = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE",
                    "LOCALAPPDATA", "APPDATA", "HF_ENDPOINT", "HF_HOME", "XDG_CACHE_HOME",
+                   "DVA_MEDIA_ASR_THREADS", "DVA_MEDIA_MAX_ADDRESS_SPACE_MIB",
                    "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE"}
         env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
         env.update({"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"})

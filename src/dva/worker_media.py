@@ -10,13 +10,34 @@ from pathlib import Path
 import subprocess
 import sys
 
+DEFAULT_ADDRESS_SPACE_MIB = 12 * 1024
+
+
+def _address_space_limit() -> int:
+    """Virtual-address cap for the media child.
+
+    Measured on the self-hosted image (faster-whisper small int8 + RapidOCR,
+    threads capped): peak VAS ≈ 9.1 GiB, RSS < 1 GiB. The cgroup memory limit
+    remains the real RSS bound; this only stops pathological address-space growth.
+    """
+    raw = (os.environ.get("DVA_MEDIA_MAX_ADDRESS_SPACE_MIB") or "").strip()
+    try:
+        mib = int(raw) if raw else DEFAULT_ADDRESS_SPACE_MIB
+    except ValueError:
+        mib = DEFAULT_ADDRESS_SPACE_MIB
+    return max(1024, mib) * 1024 ** 2
+
 
 def extract(source: Path, output: Path, config_root: Path):
     if os.name != "nt":
         import resource
-        resource.setrlimit(resource.RLIMIT_AS, (4 * 1024 ** 3, 4 * 1024 ** 3))
+        address_space = _address_space_limit()
+        resource.setrlimit(resource.RLIMIT_AS, (address_space, address_space))
         resource.setrlimit(resource.RLIMIT_CPU, (1800, 1800))
-        resource.setrlimit(resource.RLIMIT_FSIZE, (256 * 1024 ** 2, 256 * 1024 ** 2))
+        # The first run downloads faster-whisper small (~0.5 GiB model.bin) into
+        # the shared HF cache from inside this capped child; 256 MiB failed with
+        # EFBIG. 1 GiB still bounds generated wav/frames (2h mono 16k ≈ 230 MiB).
+        resource.setrlimit(resource.RLIMIT_FSIZE, (1024 ** 3, 1024 ** 3))
     from dva.config import load_config
     from dva.extract.asr import get_engine, transcribe
     from dva.extract.media import find_ffmpeg

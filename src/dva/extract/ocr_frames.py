@@ -26,7 +26,14 @@ def _engine_fn(cfg):
     if _engine is None:
         from rapidocr import RapidOCR
 
-        _engine = RapidOCR()
+        # Minimal ONNX thread pools: the worker runs with cpus=2, and the default
+        # per-core arenas inflate virtual address space past the media child's
+        # RLIMIT_AS (measured +4 GiB VAS before capping).
+        _engine = RapidOCR(params={
+            "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+            "Global.log_level": "error",
+        })
     return _engine
 
 

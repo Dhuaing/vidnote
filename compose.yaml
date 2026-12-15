@@ -105,7 +105,12 @@ services:
       DVA_LLM_MODEL: ${DVA_LLM_MODEL:-deepseek-flash}
       # Hosted worker 的 ASR 在子进程内固定为 CPU small/int8（docs/数据库与任务执行验收.md），
       # 不接受部署侧覆盖；因此这里不再暴露 DVA_ASR_MODEL / DVA_ASR_COMPUTE_TYPE。
-      HF_ENDPOINT: ${HF_ENDPOINT:-}
+      # 空值会让 huggingface_hub 拼出无协议的 URL；默认走镜像，受限网络可另行覆盖。
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+      # 线程与虚拟地址上限：容器 cpus=2；实测 ASR+OCR 峰值 VAS ≈9.1 GiB，
+      # 默认 12 GiB 留余量（RSS 仍由 mem_limit=4g 兜底）。
+      DVA_MEDIA_ASR_THREADS: ${DVA_MEDIA_ASR_THREADS:-2}
+      DVA_MEDIA_MAX_ADDRESS_SPACE_MIB: ${DVA_MEDIA_MAX_ADDRESS_SPACE_MIB:-12288}
     volumes:
       - dva_private_media:/var/lib/dva/private_media
       - dva_app_data:/var/lib/dva/data

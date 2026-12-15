@@ -49,6 +49,10 @@ def get_engine(cfg, force_cpu: bool = False):
     global _engine
     if _engine is not None:
         return _engine
+    # Compose forwards an unset variable as an empty string; huggingface_hub then
+    # builds a protocol-less URL ("URL missing http://"). Treat empty as unset.
+    if not os.environ.get("HF_ENDPOINT", "").strip():
+        os.environ.pop("HF_ENDPOINT", None)
     os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
     # xet 协议直连 cas-server.xethub.hf.co（不过镜像，被 401）→ 禁用回落 HTTP（走镜像）
     os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
@@ -58,6 +62,13 @@ def get_engine(cfg, force_cpu: bool = False):
 
     has_cuda = bool(ctranslate2.get_cuda_device_count()) and not force_cpu \
         and _cuda_usable()
+    # Cap CPU threads: the hosted worker runs with cpus=2, and unlimited
+    # ctranslate2 thread pools inflate virtual address space enough to break
+    # RLIMIT_AS (measured ~7 GiB VAS before capping).
+    try:
+        cpu_threads = max(1, int(os.environ.get("DVA_MEDIA_ASR_THREADS", "2")))
+    except ValueError:
+        cpu_threads = 2
     attempts = ([("cuda", "float16"), ("cpu", cfg.asr_compute)] if has_cuda
                 else [("cpu", cfg.asr_compute)])
     last_exc: Exception | None = None
@@ -66,13 +77,15 @@ def get_engine(cfg, force_cpu: bool = False):
         try:
             try:
                 _engine = WhisperModel(model_name, device=device, compute_type=compute,
-                                       download_root=str(cfg.paths.cache / "models"))
+                                       download_root=str(cfg.paths.cache / "models"),
+                                       cpu_threads=cpu_threads, num_workers=1)
             except Exception as exc:
                 if "out of memory" in str(exc).lower() and model_name != "small":
                     log.warning("显存不足 → 降档 small 重试")
                     model_name = "small"
                     _engine = WhisperModel(model_name, device=device, compute_type=compute,
-                                           download_root=str(cfg.paths.cache / "models"))
+                                           download_root=str(cfg.paths.cache / "models"),
+                                           cpu_threads=cpu_threads, num_workers=1)
                 else:
                     raise
             log.info("ASR 引擎就绪: model=%s device=%s compute=%s",
