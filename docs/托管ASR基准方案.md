@@ -56,11 +56,28 @@ Linux 容器（`dva-selfhosted:local`，Python 3.12-slim，Compose `cpus=2.0`、
 | 线程数 | ASR 37 / 合计 69（未收敛 119） | `RLIMIT_AS` 校准依据 |
 | 识别质量 | 中文口播可读；OCR 命中烧录标题/步骤/时间码 | 短样本，仅作链路验证 |
 
-结论与边界：
+### 长样片与双路并发（同一容器，2 vCPU / 4 GiB）
 
-- 2 vCPU / 4 GiB 容器可稳定完成 20 s 级视频的真实 ASR+OCR，RSS 余量充足；
-  **但 20 s 样本不足以推算长视频吞吐**，T0.4 仍需用 2/5 分钟样片在目标 Hosted 规格复测。
+样片来自 `data/media` 的真实 16 kHz 语音，`scripts/make_g2_video.py <wav> <mp4> 5` 合成
+5 fps 画面（OCR 仍固定抽 30 帧），容器内用 `scripts/bench_container_media.py` 直接跑
+真实媒体子进程（与 worker 相同的 `RLIMIT_AS=12 GiB`、ASR 2 线程、OCR 1 线程）：
+
+| 轨道/样本 | 墙钟 | 实时率 | 峰值 RSS / VAS | 并发争用 | 文本量 |
+|---|---:|---:|---|---|---:|
+| Container 单路 30 s | 16.88 s | 0.563× | VmHWM 961 MB / VmPeak 9.56 GiB | — | 82 字 |
+| Container 单路 2 min | 28.67 s | 0.239× | VmHWM 1.15 GB / VmPeak 9.63 GiB | — | 518 字 |
+| Container 单路 5 min | 66.96 s | 0.224× | VmHWM 1.19 GB / VmPeak 9.79 GiB | — | 1381 字 |
+| Container 双路 2 min × 2（同 cgroup） | 两路 59.0 / 59.1 s；总墙钟 59.2 s | 每路 0.49×；aggregate **4.07×** | 每路 VmHWM 1.12 / 1.15 GB；容器 cgroup peak **2.06 GiB** | 单路 28.7 s → 每路 59.0 s（**2.06× 变慢**，2 vCPU 饱和） | 每次 518 字 |
+
+结论与候选规格：
+
+- **2 vCPU / 4 GiB 的单个 worker 容器可同跑 2 路**：峰值 RSS 2.06 GiB，余量约 1.9 GiB；
+  但 CPU 是瓶颈，双路时每路耗时翻倍，聚合吞吐 4.07× 实时。
+- 容量取向应为「**2 vCPU / 4 GiB / worker 单并发，横向加 worker**」，而不是在单容器提高并发：
+  单路 5 min 66.96 s（0.224×）≈ **267 音频分钟/小时**；20 用户 × 120 min/月 ≈ 2400 min，
+  单 worker 约 9 小时/月即可跑完，容量充裕，上线瓶颈在峰值并发而非月总量。
 - `RLIMIT_AS` 必须 ≥ 12 GiB（实测 9.1 GiB + 余量），且必须收敛 ASR/OCR 线程，
   否则按宿主核数放大的虚拟地址空间会让模型加载 `std::bad_alloc`。
+- 20 s 样片只用于 G2 链路；吞吐与并发结论以上表 2/5 分钟长样片为准。
 - 云 ASR（DashScope）计费/条款/质量仍未核实，`DVA_ASR_COST_MICROUNITS_PER_MINUTE` 保持 0；
-  需要专用凭证后再补 Hosted API 行。
+  需要专用 ASR 凭证（且确认计费授权）后再补 Hosted API 行并冻结 Hosted 规格。

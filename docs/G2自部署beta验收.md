@@ -133,6 +133,9 @@ powershell -File scripts/g2_restart_test.ps1   # 期望 attempts 1→2 后 succe
 
 - 容器规格：2 vCPU / 4 GiB（当前 Compose）；实测 ASR+OCR 峰值 RSS ≈1.0 GiB，
   2 线程下 20.7 s 视频 extract ≈16 s（≈0.77× 实时）。
+- 长样片与并发（详见 `托管ASR基准方案.md`「自部署容器复测」）：单路 2 min/5 min 分别为
+  28.7 s/66.96 s（0.24×/0.22× 实时），峰值 RSS 1.15/1.19 GiB；同容器双路 2 min×2
+  每路 59.0 s、cgroup peak 2.06 GiB → 候选规格 **2 vCPU / 4 GiB / worker 单并发 + 横向扩 worker**。
 - `DVA_MEDIA_MAX_ADDRESS_SPACE_MIB=12288` 是该镜像的实测下限参考值
   （9.1 GiB VAS + 30% 余量）；宿主核数更多的部署不应低于此值。
 - `DVA_ASR_COST_MICROUNITS_PER_MINUTE` 仍为 0（T0.4 未定云/本机单价），

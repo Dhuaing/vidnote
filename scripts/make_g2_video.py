@@ -121,12 +121,13 @@ def build(wav_path: Path, out_path: Path, *, fps: int = 25) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
-    if len(argv) != 2:
-        print("usage: make_g2_video.py <narration.wav> <out.mp4>", file=sys.stderr)
+    if len(argv) not in (2, 3):
+        print("usage: make_g2_video.py <narration.wav> <out.mp4> [fps]", file=sys.stderr)
         return 2
     import json
 
-    print(json.dumps(build(Path(argv[0]), Path(argv[1])), ensure_ascii=False))
+    fps = int(argv[2]) if len(argv) == 3 else 25
+    print(json.dumps(build(Path(argv[0]), Path(argv[1]), fps=fps), ensure_ascii=False))
     return 0
 
 
