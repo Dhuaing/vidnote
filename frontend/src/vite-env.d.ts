@@ -1,4 +1,4 @@
 /// <reference types="vite/client" />
 
-declare const __DVA_STANDALONE_DEMO__: boolean;
-declare const __DVA_REPO_URL__: string;
+declare const __VIDNOTE_STANDALONE_DEMO__: boolean;
+declare const __VIDNOTE_REPO_URL__: string;

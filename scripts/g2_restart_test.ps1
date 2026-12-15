@@ -21,7 +21,7 @@ while ((Get-Date) -lt $deadline -and -not $restarted) {
         if ($match) { $jobId = $match.Matches[0].Groups[1].Value }
     }
     if ($jobId) {
-        $row = docker compose exec -T postgres psql -U dva -d dva -tAc `
+        $row = docker compose exec -T postgres psql -U vidnote -d vidnote -tAc `
             "select status || '|' || stage || '|' || attempts from analysis_jobs where id='$jobId'"
         if ($row -match 'running\|extract\|1') {
             docker compose restart worker 2>&1 | Out-Null
@@ -35,7 +35,7 @@ if (-not $restarted) { "RESTART_NOT_TRIGGERED job=$jobId" }
 $smoke.WaitForExit()
 "SMOKE_EXIT=$($smoke.ExitCode)"
 "--- job ---"
-docker compose exec -T postgres psql -U dva -d dva -c `
+docker compose exec -T postgres psql -U vidnote -d vidnote -c `
     "select id, status, stage, attempts, error_code, progress from analysis_jobs where id='$jobId'"
 "--- smoke timeline ---"
 Get-Content $out

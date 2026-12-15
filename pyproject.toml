@@ -1,7 +1,7 @@
 [project]
-name = "dva"
+name = "vidnote"
 version = "0.1.0"
-description = "抖音博主视频内容提取与总结工具"
+description = "VidNote · 视频经验知识库 — 视频内容提取、结构化提炼与可溯源知识手册"
 requires-python = ">=3.11"
 dependencies = [
   # 版本策略（docs/迭代流程.md P1）：实测过的版本区间，上限 = 次大版本——
@@ -35,16 +35,16 @@ ui = ["fastapi>=0.162", "uvicorn>=0.54"]
 hosted = ["psycopg[binary]>=3.3,<4", "av>=19,<20"]
 
 [project.scripts]
-dva = "dva.cli:main"
+vidnote = "vidnote.cli:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/dva"]
+packages = ["src/vidnote"]
 # Alembic 需要读取 versions/*.py 与 script.py.mako，确保非 .py 模板也进 wheel
-include = ["src/dva/adapters/db/migrations/**"]
+include = ["src/vidnote/adapters/db/migrations/**"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

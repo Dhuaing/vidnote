@@ -9,16 +9,16 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 
-from dva.adapters.db import (
+from vidnote.adapters.db import (
     UserRepository,
     WorkspaceRepository,
     create_schema,
     make_postgres_engine,
 )
-from dva.adapters.db.core import analysis_jobs
-from dva.adapters.db.job_artifacts import UploadArtifacts
-from dva.auth import AuthService, AuthSettings
-from dva.web import create_app
+from vidnote.adapters.db.core import analysis_jobs
+from vidnote.adapters.db.job_artifacts import UploadArtifacts
+from vidnote.auth import AuthService, AuthSettings
+from vidnote.web import create_app
 
 ORIGIN = "http://127.0.0.1:8001"
 SECRET = "tenant-secret-key-0123456789-abcdefghij"
@@ -27,9 +27,9 @@ VIDEO = b"\x00\x00\x00\x18ftypisom" + b"x" * 40
 
 @pytest.fixture
 def tenants(tmp_path):
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run tenant isolation tests")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run tenant isolation tests")
     name = "tenant_test_" + uuid4().hex
     admin = make_postgres_engine(url)
     with admin.begin() as conn:

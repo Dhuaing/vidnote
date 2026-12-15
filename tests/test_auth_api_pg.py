@@ -10,11 +10,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 
-from dva.adapters.db import SessionRepository, UserRepository, WorkspaceRepository, create_schema, make_postgres_engine
-from dva.adapters.db.core import sessions, users
-from dva.auth import AuthService, AuthSettings
-from dva.security import token_hash
-from dva.web import create_app
+from vidnote.adapters.db import SessionRepository, UserRepository, WorkspaceRepository, create_schema, make_postgres_engine
+from vidnote.adapters.db.core import sessions, users
+from vidnote.auth import AuthService, AuthSettings
+from vidnote.security import token_hash
+from vidnote.web import create_app
 
 ORIGIN = "http://127.0.0.1:8001"
 SECRET = "test-secret-key-0123456789-abcdefghijklmnop"
@@ -22,9 +22,9 @@ SECRET = "test-secret-key-0123456789-abcdefghijklmnop"
 
 @pytest.fixture
 def hosted(tmp_path):
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run hosted auth tests")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run hosted auth tests")
     name = "auth_test_" + uuid4().hex
     admin = make_postgres_engine(url)
     with admin.begin() as conn:
@@ -69,7 +69,7 @@ def test_session_bootstrap_is_anonymous_without_cookie(hosted):
     assert body["user"] is None
     assert body["workspace"] is None
     assert body["capabilities"]["accounts"] is True
-    # Quota is opt-in; without DVA_QUOTA_ENABLED the usage page stays on the BYOK copy.
+    # Quota is opt-in; without VIDNOTE_QUOTA_ENABLED the usage page stays on the BYOK copy.
     assert body["capabilities"]["usage"] is False
     assert "csrf_token" not in body
 
@@ -117,7 +117,7 @@ def test_login_cookie_attributes_and_session_payload(hosted):
     response = post(hosted, "/api/auth/login", {"email": email, "password": "correct-horse-1"})
     assert response.status_code == 200, response.text
     cookie = response.headers["set-cookie"].lower()
-    assert "dva_session=" in cookie
+    assert "vidnote_session=" in cookie
     assert "httponly" in cookie
     assert "samesite=strict" in cookie
     assert "secure" not in cookie  # loopback http origin must stay usable
@@ -179,7 +179,7 @@ def test_expired_session_is_rejected(hosted):
         token_hash=token_hash(raw),
         expires_at=datetime.now(timezone.utc) - timedelta(seconds=1),
     )
-    hosted["client"].cookies.set("dva_session", raw)
+    hosted["client"].cookies.set("vidnote_session", raw)
     assert hosted["client"].get("/api/session").json()["user"] is None
 
 

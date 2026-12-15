@@ -5,12 +5,12 @@ from pathlib import Path
 
 import pytest
 
-import dva.browser.aweme_detail as ad
-from dva.browser.aweme_detail import SelfHealExhausted, get_detail, should_refresh
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import VideoMeta
+import vidnote.browser.aweme_detail as ad
+from vidnote.browser.aweme_detail import SelfHealExhausted, get_detail, should_refresh
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import VideoMeta
 
 FIX = Path(__file__).parent / "fixtures"
 AID = "7430010000000000002"

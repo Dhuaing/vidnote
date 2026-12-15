@@ -1,10 +1,10 @@
-# DVA · 视频经验知识库
+# VidNote · 视频经验知识库
 
-> **在线交互体验（免安装、无需 Key）**：[https://dhuaing.github.io/dva/](https://dhuaing.github.io/dva/)
+> **在线交互体验（免安装、无需 Key）**：[https://dhuaing.github.io/vidnote/](https://dhuaing.github.io/vidnote/)
 
 把经验类视频转化为**可核验、可检索、可导出的结构化知识手册**。
 
-DVA 提供三种渐进式使用形态，共享同一套提取与知识提炼内核：
+VidNote 提供三种渐进式使用形态，共享同一套提取与知识提炼内核：
 
 1. **自部署 Web 上传版（推荐，Docker Compose + BYOK）**：浏览器上传单段 MP4 / MOV，后台独立 Worker 自动完成语音转写（本机 CPU Whisper 或可选云端 Paraformer）、关键帧 OCR 与大模型结构化归纳，每一条结论均附原始引句与时间戳，可随时对照核验或导出 Markdown。
 2. **零成本在线交互体验站（GitHub Pages / Cloudflare Pages）**：纯前端静态体验包，开箱体验工作台、书房精读一体化视图、按需滑出原文溯源、`Ctrl+K` 全局检索、5 套纯 CSS 配色与一键模拟上传，无需服务器或 API Key。
@@ -44,14 +44,14 @@ DVA 提供三种渐进式使用形态，共享同一套提取与知识提炼内�
 ```bash
 # Linux / macOS
 cp .env.example .env
-# 编辑 .env，设置随机 POSTGRES_PASSWORD 与自己的 DVA_LLM_KEY（及 DVA_LLM_BASE_URL / DVA_LLM_MODEL）
+# 编辑 .env，设置随机 POSTGRES_PASSWORD 与自己的 VIDNOTE_LLM_KEY（及 VIDNOTE_LLM_BASE_URL / VIDNOTE_LLM_MODEL）
 docker compose up -d --build
 ```
 
 ```powershell
 # Windows PowerShell
 Copy-Item .env.example .env
-# 编辑 .env，设置随机 POSTGRES_PASSWORD 与自己的 DVA_LLM_KEY
+# 编辑 .env，设置随机 POSTGRES_PASSWORD 与自己的 VIDNOTE_LLM_KEY
 docker compose up -d --build
 ```
 
@@ -61,14 +61,14 @@ docker compose up -d --build
 mkdir -p secrets && chmod 700 secrets
 # 分别写入随机数据库密码和模型 API Key（chmod 600）
 # secrets/postgres_password.txt
-# secrets/dva_llm_key.txt
+# secrets/vidnote_llm_key.txt
 docker compose -f compose.yaml -f compose.secrets.yaml up -d --build
 ```
 
-启动后访问 **http://127.0.0.1:8001**（默认端口可通过 `DVA_WEB_PORT` 修改；也可在任意本地实例后拼 `?demo=1#/overview` 进入交互演示模式）。
+启动后访问 **http://127.0.0.1:8001**（默认端口可通过 `VIDNOTE_WEB_PORT` 修改；也可在任意本地实例后拼 `?demo=1#/overview` 进入交互演示模式）。
 
-- 语音转写（ASR）默认在容器内跑**本机 CPU faster-whisper**（边际成本 ¥0、音频不出站）；如需降噪标点或卸载 CPU，可切 `DVA_ASR_PROVIDER=cloud` 启用 DashScope Paraformer 实时识别，详见 [托管 ASR 生产配置](docs/托管ASR生产配置.md)。
-- 详细接口契约、资源限额与旧 SQLite 只读迁移到 PostgreSQL（`dva migrate-pg`）见 [自部署上传预览](docs/自部署上传预览.md) 与 [G2 自部署 beta 验收](docs/G2自部署beta验收.md)。
+- 语音转写（ASR）默认在容器内跑**本机 CPU faster-whisper**（边际成本 ¥0、音频不出站）；如需降噪标点或卸载 CPU，可切 `VIDNOTE_ASR_PROVIDER=cloud` 启用 DashScope Paraformer 实时识别，详见 [托管 ASR 生产配置](docs/托管ASR生产配置.md)。
+- 详细接口契约、资源限额与旧 SQLite 只读迁移到 PostgreSQL（`vidnote migrate-pg`）见 [自部署上传预览](docs/自部署上传预览.md) 与 [G2 自部署 beta 验收](docs/G2自部署beta验收.md)。
 
 ---
 
@@ -77,13 +77,13 @@ docker compose -f compose.yaml -f compose.secrets.yaml up -d --build
 如需部署面向小范围受邀用户的公网 HTTPS 多用户站点，在 `compose.yaml + compose.secrets.yaml` 之上叠加 `compose.hosted.yaml`（前置 TLS 反向代理如 Caddy / Nginx）：
 
 ```bash
-# 准备 secrets/{postgres_password,dva_llm_key,dva_secret_key,dva_ops_token}.txt
-DVA_ORIGIN=https://dva.example.com \
+# 准备 secrets/{postgres_password,vidnote_llm_key,vidnote_secret_key,vidnote_ops_token}.txt
+VIDNOTE_ORIGIN=https://vidnote.example.com \
   docker compose -f compose.yaml -f compose.secrets.yaml -f compose.hosted.yaml up -d
 
 # 签发邀请码（可指定单码可用人数）
 docker compose -f compose.yaml -f compose.secrets.yaml -f compose.hosted.yaml exec web \
-  python -m dva.web --create-invite "首批内测" --invite-uses 5
+  python -m vidnote.web --create-invite "首批内测" --invite-uses 5
 ```
 
 完整部署清单、备份与恢复 SOP、删除 SLA、零停机双查密钥轮换、预算熔断与运维命令见 [G4 邀请制发布验收与运维手册](docs/G4邀请制发布验收与运维手册.md)。
@@ -96,13 +96,13 @@ docker compose -f compose.yaml -f compose.secrets.yaml -f compose.hosted.yaml ex
 Browser SPA (React 19 + TypeScript, 严格 CSP 无外链/内联样式)
     │  HttpOnly/SameSite=Strict Cookie + CSRF + Origin/Host 校验
     ▼
-dva.web (FastAPI, 非特权 uid 10001, 不持有模型 Key)
+vidnote.web (FastAPI, 非特权 uid 10001, 不持有模型 Key)
     │  流式校验 MP4/MOV + 配额预留 + 私有隔离落盘
     ▼
 PostgreSQL 17 (Alembic 版本化迁移, 租户复合外键, SKIP LOCKED 队列)
     ▲
     │  租约认领 / 心跳续租 / 崩溃自动接管
-dva.worker (独立进程, 媒体解析在受限子进程内运行)
+vidnote.worker (独立进程, 媒体解析在受限子进程内运行)
     ├─ Extract: FFmpeg 抽音/抽帧 → 本机 Whisper 或云端 Paraformer ASR + RapidOCR
     └─ Knowledge: OpenAI 兼容 LLM 结构化提炼 + 原文时间戳溯源 + 不可变用量账本
 ```
@@ -117,16 +117,16 @@ dva.worker (独立进程, 媒体解析在受限子进程内运行)
 python -m venv .venv
 .venv\Scripts\pip install -e ".[dev]"
 .venv\Scripts\playwright install chrome   # 或复用本机 Chrome
-.venv\Scripts\dva.exe doctor              # 检查 ffmpeg / Chrome / LLM 配置
+.venv\Scripts\vidnote.exe doctor              # 检查 ffmpeg / Chrome / LLM 配置
 ```
 
 ```powershell
-dva login                                        # 首次扫码登录（会话保存在 data/browser_profile）
-dva discover "https://www.douyin.com/user/..."   # 采集公开视频列表（人手速频控，不逆向签名）
-dva extract "<sec_uid>" --steps "captions,asr,ocr"
-$env:DVA_LLM_KEY = "sk-..."
-dva summarize "<sec_uid>"
-dva learn "<sec_uid>"                            # 合成学习手册 Markdown（带来源标注）
+vidnote login                                        # 首次扫码登录（会话保存在 data/browser_profile）
+vidnote discover "https://www.douyin.com/user/..."   # 采集公开视频列表（人手速频控，不逆向签名）
+vidnote extract "<sec_uid>" --steps "captions,asr,ocr"
+$env:VIDNOTE_LLM_KEY = "sk-..."
+vidnote summarize "<sec_uid>"
+vidnote learn "<sec_uid>"                            # 合成学习手册 Markdown（带来源标注）
 ```
 
 > 本地 CLI 仅拦截浏览器自身 API 请求，不逆向、不破解任何加密算法；详细配置（`data/config.toml`、频控参数、增量续跑与 SQLite 数据布局）见 [实现文档](docs/实现文档.md) 与 [工作流与任务编排](docs/工作流与任务编排.md)。
@@ -140,12 +140,12 @@ dva learn "<sec_uid>"                            # 合成学习手册 Markdown�
 pytest -q
 
 # 后端真机 PostgreSQL 契约测试（需本地 Postgres 17）
-DVA_TEST_PG_URL="postgresql+psycopg://dva:dva@127.0.0.1:55432/dva_test" pytest -q
+VIDNOTE_TEST_PG_URL="postgresql+psycopg://vidnote:vidnote@127.0.0.1:55432/vidnote_test" pytest -q
 
 # 前端单测、生产构建与独立体验包构建
 npm --prefix frontend ci
 npm --prefix frontend test
-npm --prefix frontend run build       # 产物同步写入 src/dva/static/upload/
+npm --prefix frontend run build       # 产物同步写入 src/vidnote/static/upload/
 npm --prefix frontend run build:demo  # 静态体验包写入 frontend/dist-demo/（已 gitignore）
 ```
 

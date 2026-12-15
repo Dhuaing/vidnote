@@ -1,6 +1,6 @@
 """tests/test_cli.py —— CLI 辅助函数：clean 清理与记账账本保护。"""
 
-from dva.cli import _clean_dir
+from vidnote.cli import _clean_dir
 
 
 def test_clean_dir_keeps_usage_ledger(tmp_path):

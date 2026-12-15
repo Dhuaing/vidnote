@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import Segment, Transcript, VideoMeta, VideoSummary
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import Segment, Transcript, VideoMeta, VideoSummary
 
 POINTS_JSON = {"points": [
     {"category": "B", "content": "开裂→腻子未干→干透再刷→无裂",
@@ -87,11 +87,11 @@ def _seed(repo, n, with_segments=False):
 
 
 def _patch_llm(monkeypatch, fake, repo):
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: FakeOpenAI(fake))
-    monkeypatch.setattr("dva.nlp.learn._sleep", lambda s: None)
-    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)   # chat 重试退避
-    monkeypatch.setattr("dva.nlp.learn._open_repo", lambda path: (None, repo))
+    monkeypatch.setattr("vidnote.nlp.learn._sleep", lambda s: None)
+    monkeypatch.setattr("vidnote.nlp.client._sleep", lambda s: None)   # chat 重试退避
+    monkeypatch.setattr("vidnote.nlp.learn._open_repo", lambda path: (None, repo))
 
 
 def _silent():
@@ -99,7 +99,7 @@ def _silent():
 
 
 def test_run_points_structured_with_timestamp_backfill(cfg, repo, monkeypatch):
-    from dva.nlp.learn import run_points
+    from vidnote.nlp.learn import run_points
 
     _seed(repo, 1, with_segments=True)
     fake = FakeCompletions([FakeResp(json.dumps(POINTS_JSON))])
@@ -120,7 +120,7 @@ def test_run_points_structured_with_timestamp_backfill(cfg, repo, monkeypatch):
 
 def test_run_points_incremental_p7(cfg, repo, monkeypatch):
     """P7 增量语义：重跑调用数 = 新视频数；既有条目全跳过。"""
-    from dva.nlp.learn import run_points
+    from vidnote.nlp.learn import run_points
 
     _seed(repo, 3)
     fake = FakeCompletions([FakeResp(json.dumps(POINTS_JSON))] * 4)
@@ -143,7 +143,7 @@ def test_run_points_incremental_p7(cfg, repo, monkeypatch):
 
 def test_run_points_empty_cached_no_recall(cfg, repo, monkeypatch):
     """无干货视频：empty 也是合法终态并写缓存——重跑 0 调用（不反复空烧）。"""
-    from dva.nlp.learn import run_points
+    from vidnote.nlp.learn import run_points
 
     _seed(repo, 1)
     fake = FakeCompletions([FakeResp(json.dumps({"points": []})), FakeResp(
@@ -159,7 +159,7 @@ def test_run_points_empty_cached_no_recall(cfg, repo, monkeypatch):
 
 
 def test_run_points_refused_not_cached(cfg, repo, monkeypatch):
-    from dva.nlp.learn import run_points
+    from vidnote.nlp.learn import run_points
 
     _seed(repo, 1)
     fake = FakeCompletions([FakeResp("", finish="content_filter")] * 2)
@@ -172,7 +172,7 @@ def test_run_points_refused_not_cached(cfg, repo, monkeypatch):
 
 def test_run_points_degraded_breaker(cfg, repo, monkeypatch):
     """连续 5 条 degraded → 熔断中止本轮；degraded 不缓存，重跑续传。"""
-    from dva.nlp.learn import run_points
+    from vidnote.nlp.learn import run_points
 
     _seed(repo, 6)
     fake = FakeCompletions([RuntimeError("LLM 不可用")] * 30)
@@ -185,7 +185,7 @@ def test_run_points_degraded_breaker(cfg, repo, monkeypatch):
 
 def test_extract_invalid_entries_dropped(cfg, repo, monkeypatch):
     """单条非法（category 越界）丢弃不影响其余——B.10 容错约定。"""
-    from dva.nlp.learn import run_points
+    from vidnote.nlp.learn import run_points
 
     _seed(repo, 1)
     bad = {"points": [

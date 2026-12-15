@@ -4,9 +4,9 @@ import type { PalettePreference, Preferences, ReadingSize, ThemePreference } fro
 function readPreferences(): Preferences {
   const prefs: Preferences = { theme: 'system', size: 'normal', palette: 'cobalt' };
   try {
-    const theme = localStorage.getItem('dva.ui.theme') as ThemePreference | null;
-    const size = localStorage.getItem('dva.ui.size') as ReadingSize | null;
-    const palette = localStorage.getItem('dva.ui.palette') as PalettePreference | null;
+    const theme = localStorage.getItem('vidnote.ui.theme') as ThemePreference | null;
+    const size = localStorage.getItem('vidnote.ui.size') as ReadingSize | null;
+    const palette = localStorage.getItem('vidnote.ui.palette') as PalettePreference | null;
     if (theme && ['system', 'light', 'dark'].includes(theme)) prefs.theme = theme;
     if (size && ['compact', 'normal', 'large'].includes(size)) prefs.size = size;
     if (palette && ['cobalt', 'indigo', 'paper', 'sage', 'ink'].includes(palette)) {
@@ -47,9 +47,9 @@ export function usePreferences(notify: (message: string, kind?: 'success' | 'err
       setPreferences((prev) => {
         const next = { ...prev, ...patch };
         try {
-          if (patch.theme) localStorage.setItem('dva.ui.theme', patch.theme);
-          if (patch.size) localStorage.setItem('dva.ui.size', patch.size);
-          if (patch.palette) localStorage.setItem('dva.ui.palette', patch.palette);
+          if (patch.theme) localStorage.setItem('vidnote.ui.theme', patch.theme);
+          if (patch.size) localStorage.setItem('vidnote.ui.size', patch.size);
+          if (patch.palette) localStorage.setItem('vidnote.ui.palette', patch.palette);
         } catch {
           // ignore
         }

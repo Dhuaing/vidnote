@@ -1,6 +1,6 @@
 """tests/test_llm_probe.py —— T6.1/T6.2：能力探测三档 + chat_structured 降级 + prompts 截断 + 摘要落库。
 
-mock openai.OpenAI / LLMClient.o → 零网络、不需要 DVA_LLM_KEY。
+mock openai.OpenAI / LLMClient.o → 零网络、不需要 VIDNOTE_LLM_KEY。
 """
 
 import json
@@ -8,19 +8,19 @@ from pathlib import Path
 
 import pytest
 
-import dva.nlp.client as client_mod
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import OcrFrame, Segment, SummaryDegraded, Transcript, VideoMeta, VideoSummary
-from dva.nlp.client import (
+import vidnote.nlp.client as client_mod
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import OcrFrame, Segment, SummaryDegraded, Transcript, VideoMeta, VideoSummary
+from vidnote.nlp.client import (
     LLMSDKFailed,
     LLMClient,
     extract_json_block,
     probe_and_cache,
 )
-from dva.nlp.prompts import clip_transcript, ocr_residual
-from dva.nlp.summarize import summarize_video
+from vidnote.nlp.prompts import clip_transcript, ocr_residual
+from vidnote.nlp.summarize import summarize_video
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -84,7 +84,7 @@ def test_extract_json_block_variants():
 # ---- probe_and_cache -----------------------------------------------------
 
 def test_probe_prefers_json_schema(cfg, monkeypatch):
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr(client_mod, "time", type("T", (), {"time": staticmethod(lambda: 0)}))
     fake = FakeOpenAI([FakeResp('{"ok": true}')])
     monkeypatch.setattr("openai.OpenAI", lambda **kw: fake)
@@ -93,7 +93,7 @@ def test_probe_prefers_json_schema(cfg, monkeypatch):
 
 
 def test_probe_falls_to_json_object_then_prompt(cfg, monkeypatch):
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     err = RuntimeError("response_format unsupported")
     monkeypatch.setattr(client_mod, "time", type("T", (), {"time": staticmethod(lambda: 0)}))
     # schema 档抛错、object 档内容不合法、prompt 档成功
@@ -115,7 +115,7 @@ def test_probe_cache_hit(cfg, monkeypatch):
 
 
 def test_probe_all_fail_raises(cfg, monkeypatch):
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr(client_mod, "time", type("T", (), {"time": staticmethod(lambda: 0)}))
     fake = FakeOpenAI([RuntimeError("x")] * 3)
     monkeypatch.setattr("openai.OpenAI", lambda **kw: fake)
@@ -214,9 +214,9 @@ def test_summarize_video_garbage_raises_after_retries(cfg, monkeypatch):
     """JSON 解析失败 → chat_structured 重试 3 次后抛 LLMSDKFailed
     （WIP 新语义；run_summarize 层捕获后转 degraded + 熔断计数，见
     test_run_summarize_degraded_save_no_nameerror）。"""
-    from dva.nlp.client import LLMSDKFailed
+    from vidnote.nlp.client import LLMSDKFailed
 
-    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
+    monkeypatch.setattr("vidnote.nlp.client._sleep", lambda s: None)
     c = _client_with([FakeResp("模型说了一堆但没给 JSON")] * 3)
     with pytest.raises(LLMSDKFailed):
         summarize_video(c, _meta(), _transcript(), [], cfg)
@@ -224,7 +224,7 @@ def test_summarize_video_garbage_raises_after_retries(cfg, monkeypatch):
 
 def test_run_summarize_degraded_save_no_nameerror(cfg, monkeypatch, tmp_path):
     """回归：LLM 调用异常 → 降级落库路径（_save 曾漏导入 clip_transcript 直接 NameError）。"""
-    import dva.nlp.summarize as sz
+    import vidnote.nlp.summarize as sz
 
     repo = Repo(connect(tmp_path / "t.db"))
     repo.upsert_videos([VideoMeta.from_raw(
@@ -241,13 +241,13 @@ def test_run_summarize_degraded_save_no_nameerror(cfg, monkeypatch, tmp_path):
                 "finish_reason": "stop"})]})()
         raise RuntimeError("连接被重置")
 
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
         "O", (), {"chat": type("C", (), {"completions": type(
             "P", (), {"create": staticmethod(create)})()})()})())
     monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
     monkeypatch.setattr(sz, "_sleep", lambda s: None)
-    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
+    monkeypatch.setattr("vidnote.nlp.client._sleep", lambda s: None)
 
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     r = sz.run_summarize(cfg, "sec-test", console=silent)
@@ -257,7 +257,7 @@ def test_run_summarize_degraded_save_no_nameerror(cfg, monkeypatch, tmp_path):
 
 def test_run_summarize_persists_and_idempotent(cfg, monkeypatch, tmp_path):
     """run_summarize：structured 落库 + 二次运行幂等（不再触 LLM）。"""
-    import dva.nlp.summarize as sz
+    import vidnote.nlp.summarize as sz
 
     repo = Repo(connect(tmp_path / "t.db"))
     repo.upsert_videos([VideoMeta.from_raw(
@@ -269,11 +269,11 @@ def test_run_summarize_persists_and_idempotent(cfg, monkeypatch, tmp_path):
             "key_points": ["三步"], "entities": [], "hook_analysis": "三步搞定"}
     fake_openai = FakeOpenAI([FakeResp('{"ok": true}'),   # 第 1 响应：probe 探针
                               FakeResp(json.dumps(good))])  # 第 2 响应：真正的摘要调用
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: fake_openai)
     monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
     monkeypatch.setattr(sz, "_sleep", lambda s: None)
-    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
+    monkeypatch.setattr("vidnote.nlp.client._sleep", lambda s: None)
 
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     r1 = sz.run_summarize(cfg, "sec-test", console=silent)
@@ -297,8 +297,8 @@ def test_run_summarize_persists_and_idempotent(cfg, monkeypatch, tmp_path):
 
 def test_run_summarize_breaker_trips(cfg, monkeypatch, tmp_path):
     """回归：连续 5 条 LLMSDKFailed → 熔断中止本轮（LLM 宕机时不再白烧重试）。"""
-    import dva.nlp.summarize as sz
-    from dva.nlp.client import LLMSDKFailed
+    import vidnote.nlp.summarize as sz
+    from vidnote.nlp.client import LLMSDKFailed
 
     repo = Repo(connect(tmp_path / "t.db"))
     repo.upsert_videos([VideoMeta.from_raw(
@@ -312,13 +312,13 @@ def test_run_summarize_breaker_trips(cfg, monkeypatch, tmp_path):
         calls["n"] += 1
         raise LLMSDKFailed("重试耗尽")
 
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI",
                         lambda **kw: FakeOpenAI([FakeResp('{"ok": true}')]))  # 探针应答
     monkeypatch.setattr(sz, "summarize_video", boom)
     monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
     monkeypatch.setattr(sz, "_sleep", lambda s: None)
-    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
+    monkeypatch.setattr("vidnote.nlp.client._sleep", lambda s: None)
 
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     r = sz.run_summarize(cfg, "sec-test", console=silent)
@@ -329,9 +329,9 @@ def test_run_summarize_breaker_trips(cfg, monkeypatch, tmp_path):
 
 def test_run_summarize_breaker_resets_on_success(cfg, monkeypatch, tmp_path):
     """间歇性失败（炸→好→炸→好）不熔断：有响应即服务存活，计数归零。"""
-    import dva.nlp.summarize as sz
-    from dva.models import VideoSummary
-    from dva.nlp.client import LLMSDKFailed
+    import vidnote.nlp.summarize as sz
+    from vidnote.models import VideoSummary
+    from vidnote.nlp.client import LLMSDKFailed
 
     repo = Repo(connect(tmp_path / "t.db"))
     repo.upsert_videos([VideoMeta.from_raw(
@@ -343,13 +343,13 @@ def test_run_summarize_breaker_resets_on_success(cfg, monkeypatch, tmp_path):
                         key_points=["k"], entities=[], hook_analysis="h")
     seq = [LLMSDKFailed("x"), ("structured", good),
            LLMSDKFailed("x"), ("structured", good)]
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI",
                         lambda **kw: FakeOpenAI([FakeResp('{"ok": true}')]))  # 探针应答
     monkeypatch.setattr(sz, "summarize_video", lambda *a, **k: seq.pop(0))
     monkeypatch.setattr(sz, "_open_repo", lambda p: (None, repo))
     monkeypatch.setattr(sz, "_sleep", lambda s: None)
-    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
+    monkeypatch.setattr("vidnote.nlp.client._sleep", lambda s: None)
 
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     r = sz.run_summarize(cfg, "sec-test", console=silent)
@@ -366,7 +366,7 @@ class _Usage:
 
 def test_usage_recorded_and_summarized(cfg, monkeypatch):
     """成功调用记账 JSONL（含缓存命中字段）；usage_summary 聚合 + 成本估算。"""
-    from dva.nlp import client as cl
+    from vidnote.nlp import client as cl
 
     monkeypatch.setattr(cl, "_is_peak", lambda ts: True)   # 钉死时段，成本可断言
     resp = FakeResp('{"theme": "x"}')
@@ -392,7 +392,7 @@ def test_usage_cache_hit_and_offpeak_pricing(cfg):
     """三档计价：命中 0.02 + 未命中 1 + 输出 4（空闲半价）；高峰翻倍。"""
     import json as _json
 
-    from dva.nlp import client as cl
+    from vidnote.nlp import client as cl
 
     path = cfg.paths.cache / "llm_usage.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -421,7 +421,7 @@ def test_usage_flat_price_override(cfg):
     """config 覆盖 price_in/price_out → 平价不分档（旧行为兼容）。"""
     from dataclasses import replace
 
-    from dva.nlp import client as cl
+    from vidnote.nlp import client as cl
 
     cfg2 = replace(cfg, llm_price_in=2.0, llm_price_out=8.0)
     path = cfg.paths.cache / "llm_usage.jsonl"
@@ -439,7 +439,7 @@ def test_usage_free_model_zero_cost(cfg):
     """免费档模型（_FREE_MODELS）成本记 ¥0，不按 DeepSeek 牌价折算（避免虚报）。"""
     import json as _json
 
-    from dva.nlp import client as cl
+    from vidnote.nlp import client as cl
 
     path = cfg.paths.cache / "llm_usage.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -467,7 +467,7 @@ def test_usage_missing_usage_no_crash(cfg):
 
 
 def test_retry_errors_resets(tmp_path):
-    from dva.models import Step
+    from vidnote.models import Step
 
     repo = Repo(connect(tmp_path / "t.db"))
     repo.upsert_videos([VideoMeta.from_raw(
@@ -480,7 +480,7 @@ def test_retry_errors_resets(tmp_path):
 
 
 def test_summary_provenance_fingerprint_tracks_prompt_input_and_model(cfg):
-    import dva.nlp.summarize as sz
+    import vidnote.nlp.summarize as sz
 
     meta = {"aweme_id": "a1", "description": "标题", "hashtags": ["AI"]}
     transcript = {"full_text": "第一版口播"}

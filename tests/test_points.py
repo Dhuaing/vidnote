@@ -2,11 +2,11 @@
 
 import pytest
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import PointDraft
-from dva.nlp.points import locate_quote, verify_quote
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import PointDraft
+from vidnote.nlp.points import locate_quote, verify_quote
 
 
 @pytest.fixture

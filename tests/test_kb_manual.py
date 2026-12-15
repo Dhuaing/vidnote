@@ -4,10 +4,10 @@ import json
 
 import pytest
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import PointDraft, Segment, Transcript, VideoMeta, VideoSummary
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import PointDraft, Segment, Transcript, VideoMeta, VideoSummary
 
 PLAN = {"title": "装修避坑实战手册", "chapters": [
     {"title": "开工前怎么定方案", "weight": "最重", "points": ["方案"], "videos": "V1~V1"},
@@ -95,13 +95,13 @@ def _seed(repo, n, with_segments=True):
 
 
 def _patch(monkeypatch, repo):
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     fake = FakeCompletions()
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: FakeOpenAI(fake))
     monkeypatch.setattr(ln, "_sleep", lambda s: None)
-    monkeypatch.setattr("dva.nlp.client._sleep", lambda s: None)
+    monkeypatch.setattr("vidnote.nlp.client._sleep", lambda s: None)
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
     return fake
 
@@ -113,7 +113,7 @@ def _silent():
 # ---- 纯函数 ---------------------------------------------------------------
 
 def test_parse_vrange_variants():
-    from dva.nlp.learn import _parse_vrange
+    from vidnote.nlp.learn import _parse_vrange
 
     label = {"V1": "a", "V2": "b", "V3": "c", "V5": "e"}
     assert _parse_vrange("V1~V3", label) == ["a", "b", "c"]
@@ -125,7 +125,7 @@ def test_parse_vrange_variants():
 
 def test_learning_slice_uses_repository_port_without_sqlite(tmp_path):
     """Source loading, chapter assignment and merge orchestration need no DB connection."""
-    from dva.nlp.learn import _assign_chapters, _load_rows, merge_points
+    from vidnote.nlp.learn import _assign_chapters, _load_rows, merge_points
 
     class PortOnlyRepo:
         def __init__(self):
@@ -192,7 +192,7 @@ def test_learning_slice_uses_repository_port_without_sqlite(tmp_path):
 def test_load_toc_plan_normalizes_chapter_titles(tmp_path):
     """回归：API 侧读取缓存必须与 plan_toc 同规则归一化章名——否则 /kb 章节计数
     与 DB chapter（归一化值）对不上，全部显示 0（T-K3.2 走查实测）。"""
-    from dva.nlp.learn import load_toc_plan
+    from vidnote.nlp.learn import load_toc_plan
 
     cfg = load_config(root=pathlib_tmp())
     cache = cfg.paths.cache / "learn"
@@ -207,7 +207,7 @@ def test_load_toc_plan_normalizes_chapter_titles(tmp_path):
 
 
 def test_render_manual_grouping_and_fallback(repo):
-    from dva.nlp.learn import render_manual
+    from vidnote.nlp.learn import render_manual
 
     pts = [
         {"id": 1, "chapter": "水电与隐蔽工程", "category": "B",
@@ -231,7 +231,7 @@ def test_render_manual_grouping_and_fallback(repo):
 # ---- 归并 -----------------------------------------------------------------
 
 def test_merge_points_merges_and_guards(repo):
-    from dva.nlp.learn import merge_points
+    from vidnote.nlp.learn import merge_points
 
     _seed(repo, 2)
     repo.add_points("sec-test", "a0", "V1", [
@@ -270,7 +270,7 @@ def test_merge_points_merges_and_guards(repo):
 
 
 def test_merge_points_cache_hit_no_recall(repo):
-    from dva.nlp.learn import merge_points
+    from vidnote.nlp.learn import merge_points
 
     _seed(repo, 2)
     repo.add_points("sec-test", "a0", "V1", [
@@ -309,7 +309,7 @@ def pathlib_tmp():
 
 def test_build_kb_manual_end_to_end(cfg, repo, monkeypatch):
     """提取→目录→回填→归并→渲染：落盘 + save_learn + 目录/未归类结构正确。"""
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     _seed(repo, 3)
     fake = _patch(monkeypatch, repo)

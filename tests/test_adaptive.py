@@ -2,9 +2,9 @@
 
 import pytest
 
-import dva.adaptive as ad
-from dva.adaptive import AdaptiveDelay
-from dva.config import load_config
+import vidnote.adaptive as ad
+from vidnote.adaptive import AdaptiveDelay
+from vidnote.config import load_config
 
 
 @pytest.fixture
@@ -70,20 +70,20 @@ def test_sample_stays_in_bounds():
 
 def test_run_extract_wires_adaptive_delay(cfg, tmp_path, monkeypatch):
     """接线回归：单条异常 → on_failure（后续延迟加大）；成功 → on_success。"""
-    import dva.pipeline.state as state
-    from dva.models import Step, VideoMeta
-    from dva.pipeline.state import ExtractStepError
-    from dva.db.repo import Repo
-    from dva.db.schema import connect
+    import vidnote.pipeline.state as state
+    from vidnote.models import Step, VideoMeta
+    from vidnote.pipeline.state import ExtractStepError
+    from vidnote.db.repo import Repo
+    from vidnote.db.schema import connect
 
     repo = Repo(connect(tmp_path / "t.db"))
     repo.upsert_videos([
         VideoMeta.from_raw({"aweme_id": f"a{i}", "desc": "x", "duration": 60},
                            sec_uid="sec-test") for i in range(3)])
-    monkeypatch.setattr("dva.db.repo.open_repo", lambda p: (None, repo))
-    monkeypatch.setattr("dva.browser.session.open_session", lambda c: None)
-    monkeypatch.setattr("dva.browser.session.close_session", lambda c: None)
-    monkeypatch.setattr("dva.pipeline.lock.SingleInstanceLock",
+    monkeypatch.setattr("vidnote.db.repo.open_repo", lambda p: (None, repo))
+    monkeypatch.setattr("vidnote.browser.session.open_session", lambda c: None)
+    monkeypatch.setattr("vidnote.browser.session.close_session", lambda c: None)
+    monkeypatch.setattr("vidnote.pipeline.lock.SingleInstanceLock",
                         lambda p: type("L", (), {"acquire": lambda s: True,
                                                  "release": lambda s: None})())
 

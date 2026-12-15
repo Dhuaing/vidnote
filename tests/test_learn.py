@@ -1,14 +1,14 @@
-"""tests/test_learn.py —— dva learn：转写→手册合成全链路（mock LLM）+ 落库。"""
+"""tests/test_learn.py —— vidnote learn：转写→手册合成全链路（mock LLM）+ 落库。"""
 
 import json
 from pathlib import Path
 
 import pytest
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import Transcript, VideoMeta
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import Transcript, VideoMeta
 
 MAP_JSON = {"markdown": "A 设计经验：单表 CRUD 起步 (V1)"}
 HALF_TXT = "半程合并材料。" * 60          # ≥200 字（_merge 短输出保护）
@@ -76,12 +76,12 @@ def _seed(repo, n=3):
 
 def test_build_manual_end_to_end(cfg, monkeypatch, tmp_path):
     """map → 终稿：落盘 + save_learn 记录（3 条 = 1 批，跳过半程合并）。"""
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     repo = Repo(connect(tmp_path / "t.db"))
     _seed(repo)
     fake = FakeCompletions()
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
         "O", (), {"chat": type("C", (), {"completions": fake})()})())
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
@@ -105,15 +105,15 @@ def test_learn_model_learn_empty_inherits_global(cfg, monkeypatch, tmp_path):
     """model_learn 留空 = 跟随全局 model（单后端场景，如全硅基流动）。"""
     import dataclasses
 
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     cfg = dataclasses.replace(cfg, llm_model="Qwen/Qwen2.5-7B-Instruct",
                               llm_model_learn="")
     repo = Repo(connect(tmp_path / "t.db"))
     _seed(repo)
     fake = FakeCompletions()
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
-    monkeypatch.delenv("DVA_LLM_KEY_LEARN", raising=False)
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
+    monkeypatch.delenv("VIDNOTE_LLM_KEY_LEARN", raising=False)
     monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
         "O", (), {"chat": type("C", (), {"completions": fake})()})())
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
@@ -128,7 +128,7 @@ def test_learn_model_learn_empty_inherits_global(cfg, monkeypatch, tmp_path):
 def test_learn_reduce_usage_and_db_use_learn_model(cfg, monkeypatch, tmp_path):
     """全局模型与 Learn 模型不同时，Map/Reduce/落库统一使用 Learn 配置。"""
     import dataclasses
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     cfg = dataclasses.replace(
         cfg,
@@ -147,9 +147,9 @@ def test_learn_reduce_usage_and_db_use_learn_model(cfg, monkeypatch, tmp_path):
         return type("O", (), {"chat": type("C", (), {"completions": fake})()})()
 
     usage_records = []
-    monkeypatch.setenv("DVA_LLM_KEY_LEARN", "learn-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY_LEARN", "learn-key")
     monkeypatch.setattr("openai.OpenAI", fake_openai)
-    monkeypatch.setattr("dva.nlp.client._record_usage",
+    monkeypatch.setattr("vidnote.nlp.client._record_usage",
                         lambda cfg_, model, usage, purpose, *extra, **kwargs:
                         usage_records.append((cfg_.llm_model, model, purpose)))
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
@@ -170,12 +170,12 @@ def test_learn_reduce_usage_and_db_use_learn_model(cfg, monkeypatch, tmp_path):
 
 def test_map_cache_invalidates_when_transcript_changes(cfg, monkeypatch, tmp_path):
     """相同视频数量但转写内容改变，必须重新生成 Map。"""
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     repo = Repo(connect(tmp_path / "t.db"))
     _seed(repo)
     fake = FakeCompletions()
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
         "O", (), {"chat": type("C", (), {"completions": fake})()})())
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
@@ -191,12 +191,12 @@ def test_map_cache_invalidates_when_transcript_changes(cfg, monkeypatch, tmp_pat
 
 def test_build_manual_continues_on_truncation(cfg, monkeypatch, tmp_path):
     """终稿 finish_reason=length → 自动续写拼接。"""
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     repo = Repo(connect(tmp_path / "t.db"))
     _seed(repo)
     fake = FakeCompletions(final_finish="length")
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
         "O", (), {"chat": type("C", (), {"completions": fake})()})())
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
@@ -210,22 +210,22 @@ def test_build_manual_continues_on_truncation(cfg, monkeypatch, tmp_path):
 
 def test_build_manual_requires_transcript(cfg, tmp_path):
     """无转写 → 报错而非空手册。"""
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     repo = Repo(connect(tmp_path / "t.db"))
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
-    with pytest.raises(RuntimeError, match="先跑 dva extract"):
+    with pytest.raises(RuntimeError, match="先跑 vidnote extract"):
         ln.build_manual(cfg, "sec-test", console=silent)
 
 
 def test_build_manual_repair_out_of_range_source(cfg, monkeypatch, tmp_path):
     """终稿含假来源（V99 > 74）→ 自动触发修复轮并落库修订稿。"""
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     repo = Repo(connect(tmp_path / "t.db"))
     _seed(repo)
     fake = FakeCompletions(final_md=FINAL_MD + "\n泛泛条目 (V99)（个人经验）")
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
         "O", (), {"chat": type("C", (), {"completions": fake})()})())
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
@@ -240,12 +240,12 @@ def test_build_manual_repair_out_of_range_source(cfg, monkeypatch, tmp_path):
 
 def test_map_cache_reuse(cfg, monkeypatch, tmp_path):
     """map 结果落缓存：第二次运行 map 不再调用（终稿仍重跑）。"""
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     repo = Repo(connect(tmp_path / "t.db"))
     _seed(repo)
     fake = FakeCompletions()
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
         "O", (), {"chat": type("C", (), {"completions": fake})()})())
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
@@ -261,12 +261,12 @@ def test_map_cache_reuse(cfg, monkeypatch, tmp_path):
 
 def test_map_cache_corruption_self_heals(cfg, monkeypatch, tmp_path):
     """回归：map 缓存损坏（半截 JSON）→ 删除重建该批，不再崩全流程。"""
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     repo = Repo(connect(tmp_path / "t.db"))
     _seed(repo)
     fake = FakeCompletions()
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
         "O", (), {"chat": type("C", (), {"completions": fake})()})())
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))
@@ -302,12 +302,12 @@ class FlakyFinalCompletions(FakeCompletions):
 
 def test_final_call_retries_on_transient_error(cfg, monkeypatch, tmp_path):
     """回归：终稿（最贵调用）网络抖动 → 3 次退避重试后成功，不再一炸全断。"""
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     repo = Repo(connect(tmp_path / "t.db"))
     _seed(repo)
     fake = FlakyFinalCompletions()
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")
     monkeypatch.setattr("openai.OpenAI", lambda **kw: type(
         "O", (), {"chat": type("C", (), {"completions": fake})()})())
     monkeypatch.setattr(ln, "_open_repo", lambda path: (None, repo))

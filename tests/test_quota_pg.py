@@ -9,15 +9,15 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text, update
 
-from dva.adapters.db import (
+from vidnote.adapters.db import (
     UserRepository,
     WorkspaceRepository,
     create_schema,
     make_postgres_engine,
 )
-from dva.adapters.db.core import analysis_jobs, usage_ledger
-from dva.auth import AuthService, AuthSettings
-from dva.web import create_app
+from vidnote.adapters.db.core import analysis_jobs, usage_ledger
+from vidnote.auth import AuthService, AuthSettings
+from vidnote.web import create_app
 
 ORIGIN = "http://127.0.0.1:8001"
 SECRET = "quota-secret-key-0123456789-abcdefghij"
@@ -26,12 +26,12 @@ VIDEO = b"\x00\x00\x00\x18ftypisom" + b"x" * 40
 
 @pytest.fixture
 def space(tmp_path, monkeypatch):
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run quota tests")
-    monkeypatch.setenv("DVA_QUOTA_ENABLED", "1")
-    monkeypatch.setenv("DVA_QUOTA_MONTHLY_MINUTES", "2")
-    monkeypatch.setenv("DVA_QUOTA_RESERVE_MINUTES", "1")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run quota tests")
+    monkeypatch.setenv("VIDNOTE_QUOTA_ENABLED", "1")
+    monkeypatch.setenv("VIDNOTE_QUOTA_MONTHLY_MINUTES", "2")
+    monkeypatch.setenv("VIDNOTE_QUOTA_RESERVE_MINUTES", "1")
     name = "quota_test_" + uuid4().hex
     admin = make_postgres_engine(url)
     with admin.begin() as conn:
@@ -116,7 +116,7 @@ def test_cancel_releases_the_reservation(space):
 
 
 def test_settlement_bills_measured_seconds(space):
-    from dva.quota import QuotaService, QuotaPolicy
+    from vidnote.quota import QuotaService, QuotaPolicy
 
     job_id = upload(space).json()["id"]
     QuotaService(space["engine"], QuotaPolicy(monthly_minutes=2, reserve_minutes=1)).settle_job(
@@ -129,7 +129,7 @@ def test_settlement_bills_measured_seconds(space):
 
 
 def test_settlement_records_provider_and_real_cost(space):
-    from dva.quota import QuotaService, QuotaPolicy
+    from vidnote.quota import QuotaService, QuotaPolicy
 
     job_id = upload(space).json()["id"]
     QuotaService(space["engine"], QuotaPolicy(monthly_minutes=2, reserve_minutes=1)).settle_job(
@@ -157,7 +157,7 @@ def test_exhaustion_is_reported(space):
 
 
 def test_selfhosted_mode_has_no_quota(space, monkeypatch):
-    monkeypatch.delenv("DVA_QUOTA_ENABLED", raising=False)
+    monkeypatch.delenv("VIDNOTE_QUOTA_ENABLED", raising=False)
     app = create_app(space["engine"], workspace_id=space["workspace_id"],
                      media_root=space["tmp"], cleanup_interval=0)
     client = TestClient(app, base_url=ORIGIN)

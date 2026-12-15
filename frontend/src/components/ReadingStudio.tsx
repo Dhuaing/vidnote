@@ -3,11 +3,11 @@ import { EmptyState, ErrorState, LoadingState } from './Common';
 import { Icon } from './Icons';
 import { formatTimestamp, isActiveJob, jobTitle, relativeTime, statusLabel } from '../lib/format';
 import { parseMarkdown } from '../lib/markdown';
-import type { DvaApi, JobItem, JobResult, ReadingSize } from '../lib/types';
+import type { VidNoteApi, JobItem, JobResult, ReadingSize } from '../lib/types';
 
 interface ReadingStudioProps {
   mode: 'library' | 'reader';
-  api: DvaApi;
+  api: VidNoteApi;
   jobs: JobItem[];
   jobsState: 'loading' | 'ready' | 'error';
   selectedJobId: string | null;

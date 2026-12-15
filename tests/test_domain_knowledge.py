@@ -1,11 +1,11 @@
-"""Boundary and unit tests for pure domain services under ``dva.domain`` (T1.3)."""
+"""Boundary and unit tests for pure domain services under ``vidnote.domain`` (T1.3)."""
 
 from __future__ import annotations
 
 import ast
 from pathlib import Path
 
-from dva.domain.knowledge import (
+from vidnote.domain.knowledge import (
     assign_chapters,
     build_kb_view,
     extract_points_for_video,
@@ -13,8 +13,8 @@ from dva.domain.knowledge import (
     plan_toc,
     render_manual,
 )
-from dva.domain.provenance import triage_points
-from dva.models import OcrFrame, PointDraft
+from vidnote.domain.provenance import triage_points
+from vidnote.models import OcrFrame, PointDraft
 
 _FORBIDDEN_IMPORTS = frozenset(
     {
@@ -24,11 +24,11 @@ _FORBIDDEN_IMPORTS = frozenset(
         "pathlib",
         "os",
         "tempfile",
-        "dva.config",
-        "dva.db.repo",
-        "dva.adapters",
-        "dva.api",
-        "dva.cli",
+        "vidnote.config",
+        "vidnote.db.repo",
+        "vidnote.adapters",
+        "vidnote.api",
+        "vidnote.cli",
     }
 )
 
@@ -60,9 +60,9 @@ class _StubLLM:
 
 
 def test_domain_package_has_no_io_or_framework_imports() -> None:
-    domain_dir = Path(__file__).resolve().parents[1] / "src" / "dva" / "domain"
+    domain_dir = Path(__file__).resolve().parents[1] / "src" / "vidnote" / "domain"
     py_files = sorted(domain_dir.glob("*.py"))
-    assert py_files, "expected python modules in src/dva/domain"
+    assert py_files, "expected python modules in src/vidnote/domain"
     for path in py_files:
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):

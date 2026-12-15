@@ -4,7 +4,7 @@ import sys
 import time
 from pathlib import Path
 
-import dva.worker_media as worker_media
+import vidnote.worker_media as worker_media
 
 source = Path(sys.argv[1])
 work = Path(sys.argv[2])
@@ -12,7 +12,7 @@ work.mkdir(parents=True, exist_ok=True)
 output = work / "extraction.json"
 
 started = time.time()
-worker_media.extract(source, output, Path("/var/lib/dva"))
+worker_media.extract(source, output, Path("/var/lib/vidnote"))
 wall = time.time() - started
 
 data = json.loads(output.read_text("utf-8"))

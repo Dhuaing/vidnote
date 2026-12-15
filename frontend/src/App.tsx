@@ -11,7 +11,7 @@ import { useUpload } from './hooks/useUpload';
 import { HttpApi } from './lib/api';
 import { DemoApi, createDemoSampleFile } from './lib/demo';
 import { isActiveJob } from './lib/format';
-import type { DvaApi, SessionInfo } from './lib/types';
+import type { VidNoteApi, SessionInfo } from './lib/types';
 import { AuthPage } from './pages/AuthPage';
 import { LibraryPage } from './pages/LibraryPage';
 import { NewAnalysisPage } from './pages/NewAnalysisPage';
@@ -35,14 +35,14 @@ const AUTH_ROUTES = new Set(['login', 'register', 'forgot', 'reset', 'verify']);
 
 export function App() {
   const standaloneDemo =
-    typeof __DVA_STANDALONE_DEMO__ !== 'undefined' && __DVA_STANDALONE_DEMO__;
+    typeof __VIDNOTE_STANDALONE_DEMO__ !== 'undefined' && __VIDNOTE_STANDALONE_DEMO__;
   const repoUrl =
-    typeof __DVA_REPO_URL__ !== 'undefined' && __DVA_REPO_URL__ ? __DVA_REPO_URL__ : '';
+    typeof __VIDNOTE_REPO_URL__ !== 'undefined' && __VIDNOTE_REPO_URL__ ? __VIDNOTE_REPO_URL__ : '';
   const demo = useMemo(
     () => standaloneDemo || new URLSearchParams(window.location.search).get('demo') === '1',
     [standaloneDemo],
   );
-  const api: DvaApi = useMemo(() => (demo ? new DemoApi() : new HttpApi()), [demo]);
+  const api: VidNoteApi = useMemo(() => (demo ? new DemoApi() : new HttpApi()), [demo]);
 
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [bootError, setBootError] = useState('');
@@ -169,7 +169,7 @@ export function App() {
 
   useEffect(() => {
     document.body.classList.toggle('auth-layout', isAuthView);
-    document.title = `${breadcrumb} · DVA`;
+    document.title = `${breadcrumb} · VidNote`;
   }, [isAuthView, breadcrumb]);
 
   // ⌘K / Ctrl+K 打开全局检索面板

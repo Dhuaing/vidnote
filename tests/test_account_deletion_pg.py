@@ -10,21 +10,21 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text, update
 
-from dva.adapters.db import (
+from vidnote.adapters.db import (
     UserRepository,
     WorkspaceRepository,
     create_schema,
     make_postgres_engine,
 )
-from dva.adapters.db.core import (
+from vidnote.adapters.db.core import (
     analysis_jobs, auth_throttle, job_admissions, media_objects, sessions, usage_ledger,
     users, workspaces,
 )
-from dva.adapters.db.job_artifacts import UploadArtifacts
-from dva.adapters.db.upload_tasks import UploadTasks
-from dva.adapters.media.private_store import PrivateMediaStore
-from dva.auth import AuthService, AuthSettings
-from dva.web import create_app
+from vidnote.adapters.db.job_artifacts import UploadArtifacts
+from vidnote.adapters.db.upload_tasks import UploadTasks
+from vidnote.adapters.media.private_store import PrivateMediaStore
+from vidnote.auth import AuthService, AuthSettings
+from vidnote.web import create_app
 
 ORIGIN = "http://127.0.0.1:8001"
 SECRET = "delete-secret-key-0123456789-abcdefghij"
@@ -33,10 +33,10 @@ VIDEO = b"\x00\x00\x00\x18ftypisom" + b"x" * 40
 
 @pytest.fixture
 def space(tmp_path, monkeypatch):
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run account deletion tests")
-    monkeypatch.delenv("DVA_QUOTA_ENABLED", raising=False)
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run account deletion tests")
+    monkeypatch.delenv("VIDNOTE_QUOTA_ENABLED", raising=False)
     name = "delete_test_" + uuid4().hex
     admin = make_postgres_engine(url)
     with admin.begin() as conn:

@@ -7,12 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 
-from dva.adapters.db import JobRepository, UserRepository, WorkspaceRepository, create_schema, make_postgres_engine
-from dva.adapters.db.core import analysis_jobs, bloggers, knowledge_points, media_objects, videos, transcripts, ocr_frames, knowledge_point_sources
-from dva.adapters.db.job_artifacts import UploadArtifacts
-from dva.application.jobs import JobWorker
-from dva.application.uploads import UploadPipeline
-from dva.web import create_app
+from vidnote.adapters.db import JobRepository, UserRepository, WorkspaceRepository, create_schema, make_postgres_engine
+from vidnote.adapters.db.core import analysis_jobs, bloggers, knowledge_points, media_objects, videos, transcripts, ocr_frames, knowledge_point_sources
+from vidnote.adapters.db.job_artifacts import UploadArtifacts
+from vidnote.application.jobs import JobWorker
+from vidnote.application.uploads import UploadPipeline
+from vidnote.web import create_app
 
 ORIGIN = "http://127.0.0.1:8001"
 VIDEO = b"\x00\x00\x00\x18ftypisom" + b"x" * 40
@@ -20,9 +20,9 @@ VIDEO = b"\x00\x00\x00\x18ftypisom" + b"x" * 40
 
 @pytest.fixture
 def space(tmp_path):
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run real upload API tests")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run real upload API tests")
     name = "upload_test_" + uuid4().hex
     admin = make_postgres_engine(url)
     with admin.begin() as conn:
@@ -108,7 +108,7 @@ def test_invalid_uploads_and_streaming_limit_leave_no_files(space, monkeypatch):
     assert upload(space, extra={"Content-Type": "text/html"}).status_code == 422
     assert upload(space, extra={"X-File-Extension": "../../mp4"}).status_code == 422
     assert upload(space, extra={"Content-Length": str(201 * 1024 ** 2)}).status_code == 413
-    monkeypatch.setattr("dva.web.MAX_UPLOAD_BYTES", 32)
+    monkeypatch.setattr("vidnote.web.MAX_UPLOAD_BYTES", 32)
     assert upload(space, data=iter([VIDEO[:20], VIDEO[20:]])).status_code == 413
     assert client.get("/api/jobs").json()["jobs"] == []
     assert not list(root.rglob("*.mp4"))
@@ -137,8 +137,8 @@ def test_upload_worker_result_export_and_full_delete(space):
     with engine.connect() as conn:
         expiry = conn.execute(select(media_objects.c.expires_at)).scalar_one()
         assert expiry < datetime.now(timezone.utc) + timedelta(hours=25)
-    from dva.adapters.db import UsageRepository
-    from dva.adapters.db.core import usage_ledger
+    from vidnote.adapters.db import UsageRepository
+    from vidnote.adapters.db.core import usage_ledger
     UsageRepository(engine).record(workspace_id=ws["id"], job_id=jid, usage_kind="llm",
                                    provider="test", model="test", request_key="test-deletion")
     leftover = root / ".work" / ws["id"] / jid / "extract-crashed"
@@ -245,10 +245,10 @@ def test_database_failure_rolls_back_upload_and_hides_errors(space, caplog):
 def test_server_restart_preserves_tasks_and_requires_new_local_cookie(space):
     client, headers, engine, app, ws, root = space
     jid = upload(space).json()["id"]
-    cookie = client.cookies.get("dva_local_session")
+    cookie = client.cookies.get("vidnote_local_session")
     restarted = create_app(engine, workspace_id=ws["id"], media_root=root, cleanup_interval=0)
     with TestClient(restarted, base_url=ORIGIN) as fresh:
-        fresh.cookies.set("dva_local_session", cookie)
+        fresh.cookies.set("vidnote_local_session", cookie)
         assert fresh.get("/api/jobs").status_code == 401
         fresh.get("/")
         assert fresh.get(f"/api/jobs/{jid}").status_code == 200

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from dva.extract.asr_cloud import (
+from vidnote.extract.asr_cloud import (
     CLOUD_ASR_COST_MICROUNITS_PER_MINUTE,
     CloudAsrConfig,
     CloudAsrUnavailable,
@@ -95,35 +95,35 @@ def before_finish_events(intermediate: int = 1) -> list[str]:
 
 
 def test_provider_and_cost_configuration(monkeypatch) -> None:
-    monkeypatch.delenv("DVA_ASR_PROVIDER", raising=False)
-    monkeypatch.delenv("DVA_ASR_COST_MICROUNITS_PER_MINUTE", raising=False)
+    monkeypatch.delenv("VIDNOTE_ASR_PROVIDER", raising=False)
+    monkeypatch.delenv("VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE", raising=False)
     assert asr_provider_from_environment() == "local"
     assert asr_cost_microunits_per_minute() == 0
     assert asr_cost_microunits(provider="local", audio_seconds=600) == 0
 
-    monkeypatch.setenv("DVA_ASR_PROVIDER", "cloud")
+    monkeypatch.setenv("VIDNOTE_ASR_PROVIDER", "cloud")
     assert asr_provider_from_environment() == "cloud"
     assert asr_cost_microunits_per_minute() == CLOUD_ASR_COST_MICROUNITS_PER_MINUTE
     assert CLOUD_ASR_COST_MICROUNITS_PER_MINUTE == 13_200
     assert asr_cost_microunits(provider="cloud", audio_seconds=60) == 13_200
     assert asr_cost_microunits(provider="cloud", audio_seconds=90) == 19_800
 
-    monkeypatch.setenv("DVA_ASR_COST_MICROUNITS_PER_MINUTE", "5000")
+    monkeypatch.setenv("VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE", "5000")
     assert asr_cost_microunits_per_minute() == 5000
     assert asr_cost_microunits(provider="cloud", audio_seconds=60) == 5000
-    monkeypatch.setenv("DVA_ASR_COST_MICROUNITS_PER_MINUTE", "-1")
+    monkeypatch.setenv("VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE", "-1")
     with pytest.raises(ValueError, match="non-negative"):
         asr_cost_microunits_per_minute()
 
-    monkeypatch.setenv("DVA_ASR_PROVIDER", "telepathy")
-    with pytest.raises(ValueError, match="DVA_ASR_PROVIDER"):
+    monkeypatch.setenv("VIDNOTE_ASR_PROVIDER", "telepathy")
+    with pytest.raises(ValueError, match="VIDNOTE_ASR_PROVIDER"):
         asr_provider_from_environment()
 
 
 def test_cloud_config_validation_and_defaults(monkeypatch) -> None:
-    for name in ("DVA_ASR_CLOUD_MODEL", "DVA_ASR_CLOUD_WS_URL",
-                 "DVA_ASR_CLOUD_TIMEOUT_SECONDS", "DVA_ASR_CLOUD_MAX_RETRIES",
-                 "DVA_ASR_CLOUD_CHUNK_BYTES"):
+    for name in ("VIDNOTE_ASR_CLOUD_MODEL", "VIDNOTE_ASR_CLOUD_WS_URL",
+                 "VIDNOTE_ASR_CLOUD_TIMEOUT_SECONDS", "VIDNOTE_ASR_CLOUD_MAX_RETRIES",
+                 "VIDNOTE_ASR_CLOUD_CHUNK_BYTES"):
         monkeypatch.delenv(name, raising=False)
     config = CloudAsrConfig.from_environment()
     assert config.model == "paraformer-realtime-v2"
@@ -146,23 +146,23 @@ def test_cloud_config_validation_and_defaults(monkeypatch) -> None:
 
 
 def test_llm_key_cross_provider_gate(monkeypatch) -> None:
-    monkeypatch.delenv("DVA_ASR_CLOUD_ALLOW_LLM_KEY", raising=False)
-    monkeypatch.setenv("DVA_ASR_CLOUD_WS_URL", "wss://dashscope.aliyuncs.com/api-ws/v1/inference")
-    monkeypatch.setenv("DVA_LLM_BASE_URL", "https://api.deepseek.com/v1")
+    monkeypatch.delenv("VIDNOTE_ASR_CLOUD_ALLOW_LLM_KEY", raising=False)
+    monkeypatch.setenv("VIDNOTE_ASR_CLOUD_WS_URL", "wss://dashscope.aliyuncs.com/api-ws/v1/inference")
+    monkeypatch.setenv("VIDNOTE_LLM_BASE_URL", "https://api.deepseek.com/v1")
     assert llm_key_reusable_for_cloud_asr() is False
 
-    monkeypatch.setenv("DVA_LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
+    monkeypatch.setenv("VIDNOTE_LLM_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1")
     assert llm_key_reusable_for_cloud_asr() is True
 
-    monkeypatch.setenv("DVA_ASR_CLOUD_ALLOW_LLM_KEY", "1")
-    monkeypatch.setenv("DVA_LLM_BASE_URL", "https://api.deepseek.com/v1")
+    monkeypatch.setenv("VIDNOTE_ASR_CLOUD_ALLOW_LLM_KEY", "1")
+    monkeypatch.setenv("VIDNOTE_LLM_BASE_URL", "https://api.deepseek.com/v1")
     assert llm_key_reusable_for_cloud_asr() is True
 
 
 def test_fallback_flag(monkeypatch) -> None:
-    monkeypatch.delenv("DVA_ASR_CLOUD_FALLBACK_LOCAL", raising=False)
+    monkeypatch.delenv("VIDNOTE_ASR_CLOUD_FALLBACK_LOCAL", raising=False)
     assert fallback_local_enabled() is True
-    monkeypatch.setenv("DVA_ASR_CLOUD_FALLBACK_LOCAL", "0")
+    monkeypatch.setenv("VIDNOTE_ASR_CLOUD_FALLBACK_LOCAL", "0")
     assert fallback_local_enabled() is False
 
 
@@ -172,7 +172,7 @@ def test_transcribe_cloud_parses_sentences_and_usage(tmp_path, monkeypatch) -> N
     wav = make_wav(tmp_path / "a.wav")
     fake = FakeWebSocket(before_finish_events(), [event("task-finished")])
     monkeypatch.setattr(ws_client, "connect", lambda *args, **kwargs: fake)
-    monkeypatch.setattr("dva.extract.asr_cloud.time.sleep", lambda *_: None)
+    monkeypatch.setattr("vidnote.extract.asr_cloud.time.sleep", lambda *_: None)
 
     result = transcribe_cloud(wav, config=CloudAsrConfig(), api_key="test-key")
     assert result.transcript.full_text == "第一句。第二句。"
@@ -195,7 +195,7 @@ def test_many_intermediate_events_do_not_block_sending(tmp_path, monkeypatch) ->
         before_finish_events(intermediate=200), [event("task-finished")]
     )
     monkeypatch.setattr(ws_client, "connect", lambda *args, **kwargs: fake)
-    monkeypatch.setattr("dva.extract.asr_cloud.time.sleep", lambda *_: None)
+    monkeypatch.setattr("vidnote.extract.asr_cloud.time.sleep", lambda *_: None)
     result = transcribe_cloud(wav, config=CloudAsrConfig(), api_key="test-key")
     assert result.transcript.full_text == "第一句。第二句。"
     assert json.loads(fake.sent[-1])["header"]["action"] == "finish-task"
@@ -207,7 +207,7 @@ def test_task_failed_aborts_before_sending_all_audio(tmp_path, monkeypatch) -> N
     wav = make_wav(tmp_path / "fail.wav", seconds=4)  # 20 chunks
     fake = FakeWebSocket([event("task-started"), event("task-failed")], [])
     monkeypatch.setattr(ws_client, "connect", lambda *args, **kwargs: fake)
-    monkeypatch.setattr("dva.extract.asr_cloud.time.sleep", lambda *_: None)
+    monkeypatch.setattr("vidnote.extract.asr_cloud.time.sleep", lambda *_: None)
     with pytest.raises(CloudAsrUnavailable):
         transcribe_cloud(wav, config=CloudAsrConfig(max_retries=0), api_key="test-key")
     audio_frames = [item for item in fake.sent if isinstance(item, bytes)]
@@ -227,7 +227,7 @@ def test_transcribe_cloud_retries_then_succeeds(tmp_path, monkeypatch) -> None:
         return FakeWebSocket(before_finish_events(), [event("task-finished")])
 
     monkeypatch.setattr(ws_client, "connect", flaky_connect)
-    monkeypatch.setattr("dva.extract.asr_cloud.time.sleep", lambda *_: None)
+    monkeypatch.setattr("vidnote.extract.asr_cloud.time.sleep", lambda *_: None)
     result = transcribe_cloud(wav, config=CloudAsrConfig(max_retries=1), api_key="test-key")
     assert result.transcript.full_text
     assert calls["count"] == 2
@@ -242,7 +242,7 @@ def test_transcribe_cloud_fails_after_retries(tmp_path, monkeypatch) -> None:
         raise OSError("unreachable")
 
     monkeypatch.setattr(ws_client, "connect", always_fail)
-    monkeypatch.setattr("dva.extract.asr_cloud.time.sleep", lambda *_: None)
+    monkeypatch.setattr("vidnote.extract.asr_cloud.time.sleep", lambda *_: None)
     with pytest.raises(CloudAsrUnavailable):
         transcribe_cloud(wav, config=CloudAsrConfig(max_retries=1), api_key="test-key")
 

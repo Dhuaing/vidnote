@@ -1,7 +1,7 @@
 """tests/test_ocr_dedupe.py —— T5.2：残差过滤 + 相邻合并（"上屏字幕被滤"用例）。"""
 
-from dva.models import OcrFrame, Segment
-from dva.nlp.ocr_dedupe import (
+from vidnote.models import OcrFrame, Segment
+from vidnote.nlp.ocr_dedupe import (
     is_residual,
     jaccard2gram,
     merge_adjacent,
@@ -54,8 +54,8 @@ def test_merge_keeps_longer_text():
     """相邻两帧文本近似但长度不同（OCR 截断差异）→ 保留信息更多者。"""
     frames = [
         OcrFrame(t=0.0, text="import sys", conf=0.9),
-        OcrFrame(t=2.0, text="import sys; from dva import", conf=0.8),
+        OcrFrame(t=2.0, text="import sys; from vidnote import", conf=0.8),
     ]
     merged = merge_adjacent(frames)
     assert len(merged) == 1
-    assert merged[0].text == "import sys; from dva import"
+    assert merged[0].text == "import sys; from vidnote import"

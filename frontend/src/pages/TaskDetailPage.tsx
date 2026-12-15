@@ -2,10 +2,10 @@ import { useEffect, useState } from 'react';
 import { ErrorState, LoadingState, PageHeading, StatusBadge } from '../components/Common';
 import { Icon } from '../components/Icons';
 import { formatTime, isActiveJob, jobTitle, stageLabel } from '../lib/format';
-import type { DvaApi, JobItem } from '../lib/types';
+import type { VidNoteApi, JobItem } from '../lib/types';
 
 interface TaskDetailPageProps {
-  api: DvaApi;
+  api: VidNoteApi;
   jobId: string;
   jobs: JobItem[];
   busyJobs: Set<string>;

@@ -11,7 +11,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.schema import CreateIndex, CreateTable
 
-from dva.adapters.db import (
+from vidnote.adapters.db import (
     BloggerVideoRepository,
     DuplicateEmailError,
     JobRepository,

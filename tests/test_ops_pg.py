@@ -11,16 +11,16 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from dva.adapters.db import (
+from vidnote.adapters.db import (
     UserRepository,
     WorkspaceRepository,
     create_schema,
     make_postgres_engine,
 )
-from dva.adapters.db.core import analysis_jobs, auth_throttle, media_objects, usage_ledger
-from dva.auth import AuthService, AuthSettings
-from dva.ops import OpsPolicy, OpsService, ops_policy_from_environment
-from dva.web import create_app, main as web_main
+from vidnote.adapters.db.core import analysis_jobs, auth_throttle, media_objects, usage_ledger
+from vidnote.auth import AuthService, AuthSettings
+from vidnote.ops import OpsPolicy, OpsService, ops_policy_from_environment
+from vidnote.web import create_app, main as web_main
 
 ORIGIN = "http://127.0.0.1:8001"
 SECRET = "ops-secret-key-0123456789-abcdefghijkl"
@@ -28,9 +28,9 @@ TOKEN = "ops-token-0123456789-abcdef"
 
 
 def _schema_builder(tmp_path, monkeypatch):
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run ops monitoring tests")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run ops monitoring tests")
     created: list[tuple[object, object, str]] = []
 
     def create(*, scenario: bool = True, token: bool = True):
@@ -42,12 +42,12 @@ def _schema_builder(tmp_path, monkeypatch):
         created.append((engine, admin, name))
         create_schema(engine)
 
-        monkeypatch.setenv("DVA_GLOBAL_BUDGET_MICROUNITS", "10000")
-        monkeypatch.setenv("DVA_ASR_COST_MICROUNITS_PER_MINUTE", "100")
+        monkeypatch.setenv("VIDNOTE_GLOBAL_BUDGET_MICROUNITS", "10000")
+        monkeypatch.setenv("VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE", "100")
         if token:
-            monkeypatch.setenv("DVA_OPS_TOKEN", TOKEN)
+            monkeypatch.setenv("VIDNOTE_OPS_TOKEN", TOKEN)
         else:
-            monkeypatch.delenv("DVA_OPS_TOKEN", raising=False)
+            monkeypatch.delenv("VIDNOTE_OPS_TOKEN", raising=False)
 
         now = datetime.now(timezone.utc)
         owner = UserRepository(engine).create(
@@ -314,9 +314,9 @@ def test_ops_cli_prints_json_and_exits_nonzero_on_alerts(ops_spaces, monkeypatch
     from sqlalchemy.engine import make_url
 
     space = ops_spaces()
-    base = make_url(os.environ["DVA_TEST_PG_URL"])
+    base = make_url(os.environ["VIDNOTE_TEST_PG_URL"])
     url = base.set(query={**base.query, "options": f"-csearch_path={space['schema']}"})
-    monkeypatch.setenv("DVA_DATABASE_URL", url.render_as_string(hide_password=False))
+    monkeypatch.setenv("VIDNOTE_DATABASE_URL", url.render_as_string(hide_password=False))
 
     code = web_main(["--ops"])
     captured = capsys.readouterr().out
@@ -330,8 +330,8 @@ def test_ops_cli_prints_json_and_exits_nonzero_on_alerts(ops_spaces, monkeypatch
 
 def test_ops_policy_from_environment_drives_thresholds(ops_spaces, monkeypatch):
     space = ops_spaces()
-    monkeypatch.setenv("DVA_OPS_BACKLOG_WARN", "1")
-    monkeypatch.setenv("DVA_OPS_AUTH_ATTACKS_WARN", "1")
+    monkeypatch.setenv("VIDNOTE_OPS_BACKLOG_WARN", "1")
+    monkeypatch.setenv("VIDNOTE_OPS_AUTH_ATTACKS_WARN", "1")
     report = OpsService(space["engine"], ops_policy_from_environment()).report(now=space["now"])
     codes = {alert["code"] for alert in report["alerts"]}
     assert "BACKLOG_HIGH" in codes

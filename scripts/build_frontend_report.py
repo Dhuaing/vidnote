@@ -60,11 +60,11 @@ def build(template: Path, output: Path):
     project = document.paragraphs[4]
     if len(project.runs) > 1:
         project.runs[0].text = '项目名称    '
-        project.runs[1].text = 'DVA 创作者经验知识库'
+        project.runs[1].text = 'VidNote 创作者经验知识库'
         for run in project.runs[2:]:
             run.text = ''
     else:
-        project.runs[0].text = '项目名称    DVA 创作者经验知识库'
+        project.runs[0].text = '项目名称    VidNote 创作者经验知识库'
     body.append(toc_title)
     toc_paragraph = Paragraph(toc_title, document._body)
     toc_paragraph.paragraph_format.page_break_before = True
@@ -87,7 +87,7 @@ def build(template: Path, output: Path):
             body.insert(len(body)-1, node)
         return para
 
-    toc = paragraph('body', '[[DVA_TOC_FIELD]]')
+    toc = paragraph('body', '[[VIDNOTE_TOC_FIELD]]')
     toc.paragraph_format.first_line_indent = Pt(0)
     for child in toc._p.pPr.xpath('./w:ind'):
         child.attrib.pop(qn('w:firstLineChars'), None)
@@ -152,7 +152,7 @@ def build(template: Path, output: Path):
                     shade.set(qn('w:fill'),'F0F0F0')
                     cell._tc.get_or_add_tcPr().append(shade)
 
-    lines = (REPORT/'DVA前端设计报告.md').read_text('utf-8').splitlines()
+    lines = (REPORT/'VidNote前端设计报告.md').read_text('utf-8').splitlines()
     in_body, index = False, 0
     while index < len(lines):
         line = lines[index].strip()
@@ -222,7 +222,7 @@ def build(template: Path, output: Path):
     for key,relationship in list(document.part.rels.items()):
         if relationship.reltype == RT.IMAGE and key not in used:
             document.part.drop_rel(key)
-    document.core_properties.title='DVA 创作者经验知识库前端设计报告'
+    document.core_properties.title='VidNote 创作者经验知识库前端设计报告'
     document.core_properties.subject='前端设计基础课程项目报告'
     document.core_properties.author=''
     document.core_properties.last_modified_by=''
@@ -237,6 +237,6 @@ if __name__ == '__main__':
     sys.stdout.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser()
     parser.add_argument('--template',type=Path,required=True)
-    parser.add_argument('--output',type=Path,default=REPORT/'DVA前端设计报告.docx')
+    parser.add_argument('--output',type=Path,default=REPORT/'VidNote前端设计报告.docx')
     arguments=parser.parse_args()
     build(arguments.template,arguments.output)

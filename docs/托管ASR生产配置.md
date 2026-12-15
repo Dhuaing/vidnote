@@ -7,22 +7,22 @@
 
 | 环境变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `DVA_ASR_PROVIDER` | `local` | `local`（本机 faster-whisper）或 `cloud`（DashScope Paraformer 实时协议） |
-| `DVA_ASR_CLOUD_MODEL` | `paraformer-realtime-v2` | 云 ASR 模型 |
-| `DVA_ASR_CLOUD_WS_URL` | `wss://dashscope.aliyuncs.com/api-ws/v1/inference` | 百炼实时识别 WebSocket 地址（可用业务空间专属域名） |
-| `DVA_ASR_CLOUD_TIMEOUT_SECONDS` | `120` | 基础超时；实际预算 = `min(1800, max(基础值, 音频秒×0.3+30))`，与媒体子进程 1800 s 墙钟上限对齐 |
-| `DVA_ASR_CLOUD_MAX_RETRIES` | `2` | 0–5；连接/事件失败按 0.5 s × attempt 退避重试 |
-| `DVA_ASR_CLOUD_CHUNK_BYTES` | `6400` | 上行 PCM 分片（200 ms @16 kHz/16-bit） |
-| `DVA_ASR_CLOUD_FALLBACK_LOCAL` | `1` | 云失败后回退本机 CPU ASR；设为 0 则任务直接失败 |
-| `DVA_ASR_COST_MICROUNITS_PER_MINUTE` | 未设 | 成本账本单价；未设时 **cloud=13200、local=0** |
-| `DVA_ASR_CLOUD_KEY` / `_FILE` | 未设 | **推荐**的专用 ASR Key；优先于平台 LLM Key |
-| `DVA_ASR_CLOUD_ALLOW_LLM_KEY` | `0` | 允许把 `DVA_LLM_KEY` 复用给云 ASR；跨服务商默认禁止 |
-| `DVA_MEDIA_ASR_THREADS` | `2` | 仅本机 ASR 的 CPU 线程数（云模式不使用） |
+| `VIDNOTE_ASR_PROVIDER` | `local` | `local`（本机 faster-whisper）或 `cloud`（DashScope Paraformer 实时协议） |
+| `VIDNOTE_ASR_CLOUD_MODEL` | `paraformer-realtime-v2` | 云 ASR 模型 |
+| `VIDNOTE_ASR_CLOUD_WS_URL` | `wss://dashscope.aliyuncs.com/api-ws/v1/inference` | 百炼实时识别 WebSocket 地址（可用业务空间专属域名） |
+| `VIDNOTE_ASR_CLOUD_TIMEOUT_SECONDS` | `120` | 基础超时；实际预算 = `min(1800, max(基础值, 音频秒×0.3+30))`，与媒体子进程 1800 s 墙钟上限对齐 |
+| `VIDNOTE_ASR_CLOUD_MAX_RETRIES` | `2` | 0–5；连接/事件失败按 0.5 s × attempt 退避重试 |
+| `VIDNOTE_ASR_CLOUD_CHUNK_BYTES` | `6400` | 上行 PCM 分片（200 ms @16 kHz/16-bit） |
+| `VIDNOTE_ASR_CLOUD_FALLBACK_LOCAL` | `1` | 云失败后回退本机 CPU ASR；设为 0 则任务直接失败 |
+| `VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE` | 未设 | 成本账本单价；未设时 **cloud=13200、local=0** |
+| `VIDNOTE_ASR_CLOUD_KEY` / `_FILE` | 未设 | **推荐**的专用 ASR Key；优先于平台 LLM Key |
+| `VIDNOTE_ASR_CLOUD_ALLOW_LLM_KEY` | `0` | 允许把 `VIDNOTE_LLM_KEY` 复用给云 ASR；跨服务商默认禁止 |
+| `VIDNOTE_MEDIA_ASR_THREADS` | `2` | 仅本机 ASR 的 CPU 线程数（云模式不使用） |
 
-Key 解析顺序：`DVA_ASR_CLOUD_KEY`（或其 `_FILE`）→ 仅当云 ASR 与 `DVA_LLM_BASE_URL`
-同属 `aliyuncs.com`，或显式 `DVA_ASR_CLOUD_ALLOW_LLM_KEY=1` 时，才回落到
-`DVA_LLM_KEY`。这样 **DeepSeek Key 不会被误发给阿里云**。worker 仅在 `provider=cloud`
-时把解析后的 Key 注入媒体子进程 `DVA_ASR_CLOUD_KEY`，子进程立即从环境移除并仅在内存
+Key 解析顺序：`VIDNOTE_ASR_CLOUD_KEY`（或其 `_FILE`）→ 仅当云 ASR 与 `VIDNOTE_LLM_BASE_URL`
+同属 `aliyuncs.com`，或显式 `VIDNOTE_ASR_CLOUD_ALLOW_LLM_KEY=1` 时，才回落到
+`VIDNOTE_LLM_KEY`。这样 **DeepSeek Key 不会被误发给阿里云**。worker 仅在 `provider=cloud`
+时把解析后的 Key 注入媒体子进程 `VIDNOTE_ASR_CLOUD_KEY`，子进程立即从环境移除并仅在内存
 保留给 WS 调用；ffmpeg 子进程的 env 另行剔除所有模型/ASR 凭证，不写磁盘、不写日志。
 
 ## 二、行为与边界
@@ -56,15 +56,15 @@ Key 解析顺序：`DVA_ASR_CLOUD_KEY`（或其 `_FILE`）→ 仅当云 ASR 与 
 `tests/test_settlement_metadata.py`（3 例）覆盖进度元数据与结算 provider/金额；
 `tests/test_ops.py` 覆盖 cloud 默认单价 13200 与 env 覆盖。
 
-真容器云模式（构建后以 `.env` 的 `DVA_ASR_PROVIDER=cloud` 重建 worker，跑完整 G2 冒烟）：
+真容器云模式（构建后以 `.env` 的 `VIDNOTE_ASR_PROVIDER=cloud` 重建 worker，跑完整 G2 冒烟）：
 结果见下方「实测记录」。
 
 复跑：
 
 ```powershell
 # .env 中设置
-# DVA_ASR_PROVIDER=cloud
-# DVA_LLM_BASE_URL / DVA_LLM_MODEL / DVA_LLM_KEY 为平台模型配置
+# VIDNOTE_ASR_PROVIDER=cloud
+# VIDNOTE_LLM_BASE_URL / VIDNOTE_LLM_MODEL / VIDNOTE_LLM_KEY 为平台模型配置
 docker compose up -d --force-recreate worker
 python scripts/g2_smoke.py --video data/g2/g2-sample.mp4 --base-url http://127.0.0.1:18001 --delete
 ```
@@ -77,7 +77,7 @@ python scripts/g2_smoke.py --video data/g2/g2-sample.mp4 --base-url http://127.0
   媒体子进程直测：`asr_provider=cloud`、`asr_usage_seconds=20.0`、5 个句级 segment
   （首句 `0.00–3.18 s`），输出带中文标点（本机 whisper 路径无句号）。
 - **本机模式**（默认）：G2 端到端 27.1 s；extract ≈15 s；容器峰值 RSS 1.0–1.4 GiB。
-- **失败回退**（真容器）：把 `DVA_ASR_CLOUD_WS_URL` 指向不可达地址、`MAX_RETRIES=0`
+- **失败回退**（真容器）：把 `VIDNOTE_ASR_CLOUD_WS_URL` 指向不可达地址、`MAX_RETRIES=0`
   后直测，`asr_provider=local`、耗时 14.2 s、任务不失败；单测另覆盖重试与耗尽。
 - **长音频双工**（5 分钟真实语音、299 s 音频）：直测 `provider=cloud`、
   `usage_seconds=299.0`、1,484 字 / 12 个句级 segment（首句 0.00–7.74 s），
@@ -96,8 +96,8 @@ python scripts/g2_smoke.py --video data/g2/g2-sample.mp4 --base-url http://127.0
   Dockerfile 未作环境特化。
 
 > 复核修复（2026-12-15）：① 长音频改为“读线程常驻 + 发送线程边发边查”，
-> `task-failed` 立即中止；② 专用 `DVA_ASR_CLOUD_KEY` 优先、跨服务商默认拒绝复用
-> `DVA_LLM_KEY`、ffmpeg env 剔除凭证、WS URL 禁 userinfo/非回环 `ws://`；
+> `task-failed` 立即中止；② 专用 `VIDNOTE_ASR_CLOUD_KEY` 优先、跨服务商默认拒绝复用
+> `VIDNOTE_LLM_KEY`、ffmpeg env 剔除凭证、WS URL 禁 userinfo/非回环 `ws://`；
 > ③ provider/usage 写入 `ctx.progress` 并在结算时落账本，ops 优先实记成本。
 
 ## 五、未实现/后续

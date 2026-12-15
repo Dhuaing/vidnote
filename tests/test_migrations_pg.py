@@ -1,4 +1,4 @@
-"""Versioned migration contract; DVA_TEST_PG_URL must point to a test database."""
+"""Versioned migration contract; VIDNOTE_TEST_PG_URL must point to a test database."""
 
 from __future__ import annotations
 
@@ -8,9 +8,9 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import inspect, text
 
-from dva.adapters.db import create_schema, make_postgres_engine
-from dva.adapters.db.core import metadata
-from dva.adapters.db.migration import current_revision, downgrade_database, migration_config, upgrade_database
+from vidnote.adapters.db import create_schema, make_postgres_engine
+from vidnote.adapters.db.core import metadata
+from vidnote.adapters.db.migration import current_revision, downgrade_database, migration_config, upgrade_database
 from alembic.script import ScriptDirectory
 
 HEAD = ScriptDirectory.from_config(migration_config()).get_current_head()
@@ -18,9 +18,9 @@ HEAD = ScriptDirectory.from_config(migration_config()).get_current_head()
 
 @pytest.fixture
 def fresh_schema():
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run versioned migration tests")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run versioned migration tests")
     schema = "t3_mig_" + uuid4().hex
     admin = make_postgres_engine(url)
     with admin.begin() as conn:

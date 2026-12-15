@@ -3,13 +3,13 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-dva}
-      POSTGRES_DB: ${POSTGRES_DB:-dva}
+      POSTGRES_USER: ${POSTGRES_USER:-vidnote}
+      POSTGRES_DB: ${POSTGRES_DB:-vidnote}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
     volumes:
-      - dva_postgres_data:/var/lib/postgresql/data
+      - vidnote_postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-dva}\" -d \"$${POSTGRES_DB:-dva}\""]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER:-vidnote}\" -d \"$${POSTGRES_DB:-vidnote}\""]
       interval: 5s
       timeout: 5s
       retries: 12
@@ -21,18 +21,18 @@ services:
 
   init:
     build: .
-    image: dva-selfhosted:local
+    image: vidnote-selfhosted:local
     restart: "no"
-    command: ["python", "-m", "dva.web", "--init"]
+    command: ["python", "-m", "vidnote.web", "--init"]
     depends_on:
       postgres:
         condition: service_healthy
     environment:
-      DVA_POSTGRES_HOST: postgres
-      DVA_POSTGRES_PORT: "5432"
-      DVA_POSTGRES_USER: ${POSTGRES_USER:-dva}
-      DVA_POSTGRES_DB: ${POSTGRES_DB:-dva}
-      DVA_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      VIDNOTE_POSTGRES_HOST: postgres
+      VIDNOTE_POSTGRES_PORT: "5432"
+      VIDNOTE_POSTGRES_USER: ${POSTGRES_USER:-vidnote}
+      VIDNOTE_POSTGRES_DB: ${POSTGRES_DB:-vidnote}
+      VIDNOTE_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
     cap_drop:
       - ALL
     security_opt:
@@ -40,12 +40,12 @@ services:
 
   web:
     build: .
-    image: dva-selfhosted:local
+    image: vidnote-selfhosted:local
     restart: unless-stopped
     command:
       - python
       - -m
-      - dva.web
+      - vidnote.web
       - --host
       - 0.0.0.0
       - --port
@@ -57,25 +57,25 @@ services:
       init:
         condition: service_completed_successfully
     ports:
-      - "127.0.0.1:${DVA_WEB_PORT:-8001}:8001"
+      - "127.0.0.1:${VIDNOTE_WEB_PORT:-8001}:8001"
     environment:
-      DVA_POSTGRES_HOST: postgres
-      DVA_POSTGRES_PORT: "5432"
-      DVA_POSTGRES_USER: ${POSTGRES_USER:-dva}
-      DVA_POSTGRES_DB: ${POSTGRES_DB:-dva}
-      DVA_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
-      DVA_WORKSPACE_ID: ${DVA_WORKSPACE_ID:-}
-      DVA_ORIGIN: http://127.0.0.1:${DVA_WEB_PORT:-8001}
-      DVA_LLM_BASE_URL: ${DVA_LLM_BASE_URL:-https://api.deepseek.com/v1}
-      DVA_LLM_MODEL: ${DVA_LLM_MODEL:-deepseek-flash}
+      VIDNOTE_POSTGRES_HOST: postgres
+      VIDNOTE_POSTGRES_PORT: "5432"
+      VIDNOTE_POSTGRES_USER: ${POSTGRES_USER:-vidnote}
+      VIDNOTE_POSTGRES_DB: ${POSTGRES_DB:-vidnote}
+      VIDNOTE_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      VIDNOTE_WORKSPACE_ID: ${VIDNOTE_WORKSPACE_ID:-}
+      VIDNOTE_ORIGIN: http://127.0.0.1:${VIDNOTE_WEB_PORT:-8001}
+      VIDNOTE_LLM_BASE_URL: ${VIDNOTE_LLM_BASE_URL:-https://api.deepseek.com/v1}
+      VIDNOTE_LLM_MODEL: ${VIDNOTE_LLM_MODEL:-deepseek-flash}
       # Only used by the Hosted ops endpoint's ASR cost split; harmless self-hosted.
-      DVA_ASR_PROVIDER: ${DVA_ASR_PROVIDER:-local}
-      DVA_ASR_COST_MICROUNITS_PER_MINUTE: ${DVA_ASR_COST_MICROUNITS_PER_MINUTE:-}
+      VIDNOTE_ASR_PROVIDER: ${VIDNOTE_ASR_PROVIDER:-local}
+      VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE: ${VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE:-}
     volumes:
-      - dva_private_media:/var/lib/dva/private_media
-      - dva_app_data:/var/lib/dva/data
+      - vidnote_private_media:/var/lib/vidnote/private_media
+      - vidnote_app_data:/var/lib/vidnote/data
     healthcheck:
-      test: ["CMD", "python", "-m", "dva.web", "--healthcheck", "--port", "8001"]
+      test: ["CMD", "python", "-m", "vidnote.web", "--healthcheck", "--port", "8001"]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -89,48 +89,48 @@ services:
 
   worker:
     build: .
-    image: dva-selfhosted:local
+    image: vidnote-selfhosted:local
     restart: unless-stopped
-    command: ["python", "-m", "dva.worker"]
+    command: ["python", "-m", "vidnote.worker"]
     depends_on:
       postgres:
         condition: service_healthy
       init:
         condition: service_completed_successfully
     environment:
-      DVA_POSTGRES_HOST: postgres
-      DVA_POSTGRES_PORT: "5432"
-      DVA_POSTGRES_USER: ${POSTGRES_USER:-dva}
-      DVA_POSTGRES_DB: ${POSTGRES_DB:-dva}
-      DVA_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
-      DVA_LLM_KEY: ${DVA_LLM_KEY:-}
-      DVA_LLM_BASE_URL: ${DVA_LLM_BASE_URL:-https://api.deepseek.com/v1}
-      DVA_LLM_MODEL: ${DVA_LLM_MODEL:-deepseek-flash}
+      VIDNOTE_POSTGRES_HOST: postgres
+      VIDNOTE_POSTGRES_PORT: "5432"
+      VIDNOTE_POSTGRES_USER: ${POSTGRES_USER:-vidnote}
+      VIDNOTE_POSTGRES_DB: ${POSTGRES_DB:-vidnote}
+      VIDNOTE_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      VIDNOTE_LLM_KEY: ${VIDNOTE_LLM_KEY:-}
+      VIDNOTE_LLM_BASE_URL: ${VIDNOTE_LLM_BASE_URL:-https://api.deepseek.com/v1}
+      VIDNOTE_LLM_MODEL: ${VIDNOTE_LLM_MODEL:-deepseek-flash}
       # Hosted worker 的 ASR 在子进程内固定为 CPU small/int8（docs/数据库与任务执行验收.md），
-      # 不接受部署侧覆盖；因此这里不再暴露 DVA_ASR_MODEL / DVA_ASR_COMPUTE_TYPE。
+      # 不接受部署侧覆盖；因此这里不再暴露 VIDNOTE_ASR_MODEL / VIDNOTE_ASR_COMPUTE_TYPE。
       # 空值会让 huggingface_hub 拼出无协议的 URL；默认走镜像，受限网络可另行覆盖。
       HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
       # 线程与虚拟地址上限：容器 cpus=2；实测 ASR+OCR 峰值 VAS ≈9.1 GiB，
       # 默认 12 GiB 留余量（RSS 仍由 mem_limit=4g 兜底）。
-      DVA_MEDIA_ASR_THREADS: ${DVA_MEDIA_ASR_THREADS:-2}
-      DVA_MEDIA_MAX_ADDRESS_SPACE_MIB: ${DVA_MEDIA_MAX_ADDRESS_SPACE_MIB:-12288}
+      VIDNOTE_MEDIA_ASR_THREADS: ${VIDNOTE_MEDIA_ASR_THREADS:-2}
+      VIDNOTE_MEDIA_MAX_ADDRESS_SPACE_MIB: ${VIDNOTE_MEDIA_MAX_ADDRESS_SPACE_MIB:-12288}
       # ASR provider: local CPU (default, no per-minute fee) or DashScope cloud.
-      DVA_ASR_PROVIDER: ${DVA_ASR_PROVIDER:-local}
-      DVA_ASR_CLOUD_MODEL: ${DVA_ASR_CLOUD_MODEL:-paraformer-realtime-v2}
-      DVA_ASR_CLOUD_WS_URL: ${DVA_ASR_CLOUD_WS_URL:-wss://dashscope.aliyuncs.com/api-ws/v1/inference}
-      DVA_ASR_CLOUD_TIMEOUT_SECONDS: ${DVA_ASR_CLOUD_TIMEOUT_SECONDS:-120}
-      DVA_ASR_CLOUD_MAX_RETRIES: ${DVA_ASR_CLOUD_MAX_RETRIES:-2}
-      DVA_ASR_CLOUD_FALLBACK_LOCAL: ${DVA_ASR_CLOUD_FALLBACK_LOCAL:-1}
+      VIDNOTE_ASR_PROVIDER: ${VIDNOTE_ASR_PROVIDER:-local}
+      VIDNOTE_ASR_CLOUD_MODEL: ${VIDNOTE_ASR_CLOUD_MODEL:-paraformer-realtime-v2}
+      VIDNOTE_ASR_CLOUD_WS_URL: ${VIDNOTE_ASR_CLOUD_WS_URL:-wss://dashscope.aliyuncs.com/api-ws/v1/inference}
+      VIDNOTE_ASR_CLOUD_TIMEOUT_SECONDS: ${VIDNOTE_ASR_CLOUD_TIMEOUT_SECONDS:-120}
+      VIDNOTE_ASR_CLOUD_MAX_RETRIES: ${VIDNOTE_ASR_CLOUD_MAX_RETRIES:-2}
+      VIDNOTE_ASR_CLOUD_FALLBACK_LOCAL: ${VIDNOTE_ASR_CLOUD_FALLBACK_LOCAL:-1}
       # Dedicated ASR key (preferred); empty means "same-provider LLM key only".
-      DVA_ASR_CLOUD_KEY: ${DVA_ASR_CLOUD_KEY:-}
+      VIDNOTE_ASR_CLOUD_KEY: ${VIDNOTE_ASR_CLOUD_KEY:-}
       # Cross-provider LLM-key reuse is refused unless this is 1.
-      DVA_ASR_CLOUD_ALLOW_LLM_KEY: ${DVA_ASR_CLOUD_ALLOW_LLM_KEY:-0}
+      VIDNOTE_ASR_CLOUD_ALLOW_LLM_KEY: ${VIDNOTE_ASR_CLOUD_ALLOW_LLM_KEY:-0}
     volumes:
-      - dva_private_media:/var/lib/dva/private_media
-      - dva_app_data:/var/lib/dva/data
-      - dva_model_cache:/var/cache/dva
+      - vidnote_private_media:/var/lib/vidnote/private_media
+      - vidnote_app_data:/var/lib/vidnote/data
+      - vidnote_model_cache:/var/cache/vidnote
     healthcheck:
-      test: ["CMD", "python", "-m", "dva.worker", "--check"]
+      test: ["CMD", "python", "-m", "vidnote.worker", "--check"]
       interval: 20s
       timeout: 10s
       retries: 5
@@ -144,7 +144,7 @@ services:
     cpus: 2.0
 
 volumes:
-  dva_postgres_data:
-  dva_private_media:
-  dva_app_data:
-  dva_model_cache:
+  vidnote_postgres_data:
+  vidnote_private_media:
+  vidnote_app_data:
+  vidnote_model_cache:

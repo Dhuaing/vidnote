@@ -48,7 +48,7 @@ def _frame(index: int, total: int, duration: float, width: int, height: int) -> 
     draw = ImageDraw.Draw(image)
     title_font, body_font, small_font = _font(34), _font(56), _font(22)
 
-    draw.text((40, 34), "DVA G2 · 容器冒烟样片", font=title_font, fill=(226, 236, 250))
+    draw.text((40, 34), "VidNote G2 · 容器冒烟样片", font=title_font, fill=(226, 236, 250))
     segment = min(int(progress * len(LINES)), len(LINES) - 1)
     draw.text((40, height // 2 - 50), LINES[segment], font=body_font, fill=(255, 214, 120))
     draw.text((40, height // 2 + 40), "语音转写 + 画面文字提取", font=small_font, fill=(150, 190, 220))

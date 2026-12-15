@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.extract.gallery import download_gallery, gallery_images
-from dva.models import Step, VideoMeta
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.extract.gallery import download_gallery, gallery_images
+from vidnote.models import Step, VideoMeta
 
 DETAIL = {
     "images": [
@@ -84,8 +84,8 @@ def test_download_gallery_all_fail_returns_empty(tmp_path):
 # ---- run_gallery_ocr（mock 引擎）------------------------------------------
 
 def test_run_gallery_ocr_filters_low_conf(tmp_path, monkeypatch):
-    import dva.extract.ocr_frames as of
-    import dva.extract.gallery as g
+    import vidnote.extract.ocr_frames as of
+    import vidnote.extract.gallery as g
 
     monkeypatch.setattr(of, "_recognize",
                         lambda p, cfg: [("高清文字", 0.98), ("糊的", 0.3)])
@@ -111,7 +111,7 @@ def _cfg(tmp_path):
 
 
 def test_state_asr_skips_gallery(repo, tmp_path):
-    from dva.pipeline.state import extract_one
+    from vidnote.pipeline.state import extract_one
 
     class Ctx:
         request = None  # 图集分流不应触任何请求
@@ -127,10 +127,10 @@ def test_state_asr_skips_gallery(repo, tmp_path):
 
 def test_state_ocr_gallery_pipeline(repo, tmp_path, monkeypatch):
     """ocr 段图集分流：get_detail → download → ocr → set_ocr 全链（mock）。"""
-    import dva.extract.ocr_frames as of
-    import dva.pipeline.state as state
+    import vidnote.extract.ocr_frames as of
+    import vidnote.pipeline.state as state
 
-    monkeypatch.setenv("DVA_LLM_KEY", "test-key")  # 无关，只是防 require 报错
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "test-key")  # 无关，只是防 require 报错
     monkeypatch.setattr(state, "get_detail", lambda ctx, aid, cfg, r, force=False: DETAIL)
     monkeypatch.setattr(of, "_recognize", lambda p, cfg: [("图中文字", 0.95)])
 

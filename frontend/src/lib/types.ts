@@ -98,7 +98,7 @@ export interface Preferences {
   palette: PalettePreference;
 }
 
-export interface DvaApi {
+export interface VidNoteApi {
   csrf?: string;
   onExpired: () => void;
   session(): Promise<SessionInfo>;

@@ -3,13 +3,13 @@
 import json
 from pathlib import Path
 
-from dva.extract.captions import (
+from vidnote.extract.captions import (
     merge_full,
     parse_caption_json,
     pick_caption,
     write_srt,
 )
-from dva.models import Segment
+from vidnote.models import Segment
 
 FIX = Path(__file__).parent / "fixtures"
 

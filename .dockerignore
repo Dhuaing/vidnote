@@ -16,7 +16,7 @@ tools
 secrets
 .env
 .env.*
-.dva.lock
+.vidnote.lock
 *.db
 *.sqlite*
 *.zip

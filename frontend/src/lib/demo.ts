@@ -1,5 +1,5 @@
 import { ApiError } from './api';
-import type { DvaApi, JobItem, JobResult, SessionInfo, UsageInfo, UserInfo } from './types';
+import type { VidNoteApi, JobItem, JobResult, SessionInfo, UsageInfo, UserInfo } from './types';
 
 const wait = (duration = 180, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
@@ -46,7 +46,7 @@ const DEMO_READING: JobResult = {
 
 const DEMO_READING_FEEDBACK: JobResult = {
   markdown:
-    '# 把客户反馈整理成可落地的改进动作\n\n## 一、先把“情绪抱怨”还原成“触发场景”\n\n原始反馈往往混杂了结果感受和猜测原因。复盘时先把每一条声音拆成三段：当时在做什么、卡在哪一步、原本预期是什么。\n\n- 只记录可观察的事实，不把用户的“方案建议”直接当需求。（V1）\n- 按出现频率与阻塞程度做二维分桶，优先处理高频阻断项。（V1）\n\n## 二、从单点修补升级为机制防呆\n\n### 用最小改动消除重复出错\n\n同一个困惑如果一周出现三次以上，说明不是说明文档不够长，而是界面或默认配置本身让人容易选错。\n\n> 好的产品改进不是教用户记住规则，而是让正确的路径成为默认路径。\n\n```text\n收集原话 → 还原操作路径 → 归类根因 → 最小验证 → 回访确认\n```\n\n## 三、闭环回访与沉淀模板\n\n| 反馈类型 | 典型信号 | 推荐动作 |\n| --- | --- | --- |\n| 引导缺失 | 反复询问“第一步点哪里” | 缩短首屏路径、提供示例入口 |\n| 预期落差 | 觉得“处理太慢/没反应” | 增加阶段进度与明确耗时提示 |\n| 边界报错 | 踩中隐性配额或格式限制 | 提前在提交前校验并给出原因 |\n\n**示例说明：**本篇为 DVA 在线体验内置的虚构学习笔记，用于演示多笔记切换、章节目录与原文时间戳溯源。\n',
+    '# 把客户反馈整理成可落地的改进动作\n\n## 一、先把“情绪抱怨”还原成“触发场景”\n\n原始反馈往往混杂了结果感受和猜测原因。复盘时先把每一条声音拆成三段：当时在做什么、卡在哪一步、原本预期是什么。\n\n- 只记录可观察的事实，不把用户的“方案建议”直接当需求。（V1）\n- 按出现频率与阻塞程度做二维分桶，优先处理高频阻断项。（V1）\n\n## 二、从单点修补升级为机制防呆\n\n### 用最小改动消除重复出错\n\n同一个困惑如果一周出现三次以上，说明不是说明文档不够长，而是界面或默认配置本身让人容易选错。\n\n> 好的产品改进不是教用户记住规则，而是让正确的路径成为默认路径。\n\n```text\n收集原话 → 还原操作路径 → 归类根因 → 最小验证 → 回访确认\n```\n\n## 三、闭环回访与沉淀模板\n\n| 反馈类型 | 典型信号 | 推荐动作 |\n| --- | --- | --- |\n| 引导缺失 | 反复询问“第一步点哪里” | 缩短首屏路径、提供示例入口 |\n| 预期落差 | 觉得“处理太慢/没反应” | 增加阶段进度与明确耗时提示 |\n| 边界报错 | 踩中隐性配额或格式限制 | 提前在提交前校验并给出原因 |\n\n**示例说明：**本篇为 VidNote 在线体验内置的虚构学习笔记，用于演示多笔记切换、章节目录与原文时间戳溯源。\n',
   points: [
     {
       content: '先把客户原话还原为“操作步骤 + 卡点 + 预期”，再讨论方案。',
@@ -110,7 +110,7 @@ function makeUploadedDemoReading(title: string): JobResult {
   const safeTitle = title.trim() || '新上传的演示视频';
   return {
     markdown:
-      `# ${safeTitle}\n\n## 一、核心步骤提炼（模拟分析结果）\n\n这是一份由浏览器本地模拟生成的结构化学习笔记，用于演示 DVA 从上传 MP4、后台阶段推进到精读与原文溯源的完整闭环。\n\n- 上传后自动完成格式签名校验、私有隔离落盘与后台队列调度。（V1）\n- 真实部署环境下，Worker 会运行语音转写（Whisper / 云端 Paraformer）与关键帧 OCR，再由大模型提炼为可核验章节。（V1）\n\n## 二、如何在自己机器上分析真实视频\n\n\`\`\`bash\ncp .env.example .env   # 填入你的 POSTGRES_PASSWORD 与 DVA_LLM_KEY\ndocker compose up -d --build\n\`\`\`\n\n> 在线体验版不联网、不上传文件，所有数据仅保存在当前浏览器内存中。\n`,
+      `# ${safeTitle}\n\n## 一、核心步骤提炼（模拟分析结果）\n\n这是一份由浏览器本地模拟生成的结构化学习笔记，用于演示 VidNote 从上传 MP4、后台阶段推进到精读与原文溯源的完整闭环。\n\n- 上传后自动完成格式签名校验、私有隔离落盘与后台队列调度。（V1）\n- 真实部署环境下，Worker 会运行语音转写（Whisper / 云端 Paraformer）与关键帧 OCR，再由大模型提炼为可核验章节。（V1）\n\n## 二、如何在自己机器上分析真实视频\n\n\`\`\`bash\ncp .env.example .env   # 填入你的 POSTGRES_PASSWORD 与 VIDNOTE_LLM_KEY\ndocker compose up -d --build\n\`\`\`\n\n> 在线体验版不联网、不上传文件，所有数据仅保存在当前浏览器内存中。\n`,
     points: [
       {
         content: '单文件上传后由独立 Worker 异步完成语音转写与画面文字识别。',
@@ -141,7 +141,7 @@ interface DemoJob extends JobItem {
   started?: number;
 }
 
-export class DemoApi implements DvaApi {
+export class DemoApi implements VidNoteApi {
   onExpired: () => void = () => {};
   user: UserInfo | null = {
     email: 'learner@example.com',
@@ -306,7 +306,7 @@ export class DemoApi implements DvaApi {
     invite_code: string;
   }) {
     await wait();
-    if (invite_code !== 'DVA-DEMO') throw new ApiError('演示邀请码为 DVA-DEMO。', 422);
+    if (invite_code !== 'VIDNOTE-DEMO') throw new ApiError('演示邀请码为 VIDNOTE-DEMO。', 422);
     this.pendingEmail = email;
     return { message: '演示注册成功，请完成邮箱验证。', dev_token: 'demo-verify-token' };
   }

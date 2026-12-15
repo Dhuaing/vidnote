@@ -2,9 +2,9 @@
 
 import sqlite3
 
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import BlogMeta, Segment, Step, Transcript, VideoMeta
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import BlogMeta, Segment, Step, Transcript, VideoMeta
 
 
 def _repo(tmp_path) -> Repo:
@@ -77,7 +77,7 @@ def test_legacy_database_migrates_without_losing_summaries(tmp_path):
 
 
 def test_summary_provenance_currentness(tmp_path):
-    from dva.models import VideoSummary
+    from vidnote.models import VideoSummary
 
     repo = _repo(tmp_path)
     summary = VideoSummary(theme="t", content_type="c", one_liner="o",
@@ -97,7 +97,7 @@ def test_summary_provenance_currentness(tmp_path):
 
 
 def test_legacy_summary_keeps_old_skip_behavior_until_model_changes(tmp_path):
-    from dva.models import VideoSummary
+    from vidnote.models import VideoSummary
 
     repo = _repo(tmp_path)
     summary = VideoSummary(theme="t", content_type="c", one_liner="o",

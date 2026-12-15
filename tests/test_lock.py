@@ -3,16 +3,16 @@
 import json
 import time
 
-from dva.pipeline.lock import SingleInstanceLock
+from vidnote.pipeline.lock import SingleInstanceLock
 
 
 def test_acquire_and_mutex(tmp_path):
-    lock = SingleInstanceLock(tmp_path / ".dva.lock")
+    lock = SingleInstanceLock(tmp_path / ".vidnote.lock")
     assert lock.acquire() is True
     assert lock.acquire() is False            # 同一实例重复获取 → 互斥
-    assert SingleInstanceLock(tmp_path / ".dva.lock").acquire() is False  # 同进程另一实例
+    assert SingleInstanceLock(tmp_path / ".vidnote.lock").acquire() is False  # 同进程另一实例
     lock.release()
-    assert (tmp_path / ".dva.lock").exists()  # 稳定锁文件保留，不能 unlink
+    assert (tmp_path / ".vidnote.lock").exists()  # 稳定锁文件保留，不能 unlink
     assert not lock.held()
     assert lock.acquire() is True             # 释放后可再取
     lock.release()
@@ -20,13 +20,13 @@ def test_acquire_and_mutex(tmp_path):
 
 
 def test_release_idempotent(tmp_path):
-    lock = SingleInstanceLock(tmp_path / ".dva.lock")
+    lock = SingleInstanceLock(tmp_path / ".vidnote.lock")
     lock.release()                            # 不存在不报错
-    assert not (tmp_path / ".dva.lock").exists()
+    assert not (tmp_path / ".vidnote.lock").exists()
 
 
 def test_stale_lock_taken_over(tmp_path, monkeypatch):
-    p = tmp_path / ".dva.lock"
+    p = tmp_path / ".vidnote.lock"
     p.write_text(json.dumps({"pid": 999999, "ts": int(time.time()) - 13 * 3600}),
                  encoding="utf-8")
     lock = SingleInstanceLock(p)
@@ -38,7 +38,7 @@ def test_stale_lock_taken_over(tmp_path, monkeypatch):
 
 def test_dead_pid_lock_is_stale(tmp_path):
     """记录 PID 已死的锁 = 陈旧：held() 为 False，acquire 直接接管（Windows 死进程实测回归）。"""
-    lk = SingleInstanceLock(tmp_path / ".dva.lock")
+    lk = SingleInstanceLock(tmp_path / ".vidnote.lock")
     lk.path.write_text(json.dumps({"pid": 0, "ts": int(time.time())}), "utf-8")
     assert not lk.held()
     assert lk.acquire()                       # 死 PID 锁被接管
@@ -47,6 +47,6 @@ def test_dead_pid_lock_is_stale(tmp_path):
 
 
 def test_corrupt_lock_treated_stale(tmp_path):
-    p = tmp_path / ".dva.lock"
+    p = tmp_path / ".vidnote.lock"
     p.write_text("不是json", encoding="utf-8")
     assert SingleInstanceLock(p).acquire() is True

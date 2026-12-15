@@ -2,7 +2,7 @@
 
 import pytest
 
-from dva.browser.profile import resolve_target
+from vidnote.browser.profile import resolve_target
 
 UID = "MS4wLjABAAAAsampleSecUid0123456789abcdefXYZabcdeFGHIJKLmnopqrstuvwx"  # 假 uid，仅测解析
 

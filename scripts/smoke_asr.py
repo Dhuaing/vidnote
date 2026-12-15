@@ -5,8 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from dva.config import load_config
-from dva.extract.asr import transcribe
+from vidnote.config import load_config
+from vidnote.extract.asr import transcribe
 
 wav = Path("data/media/7700998050681448875.wav")
 assert wav.exists(), f"缺素材: {wav}"

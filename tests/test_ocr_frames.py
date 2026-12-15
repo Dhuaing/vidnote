@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-import dva.extract.ocr_frames as of
-from dva.config import load_config
-from dva.models import Segment
+import vidnote.extract.ocr_frames as of
+from vidnote.config import load_config
+from vidnote.models import Segment
 
 SEGMENTS = [Segment(start=0, end=4, text="今天教大家三步搞定葱油拌面")]
 FULL = "今天教大家三步搞定葱油拌面"

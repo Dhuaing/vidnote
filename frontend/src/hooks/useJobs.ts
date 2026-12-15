@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import type { ConfirmOptions } from '../components/ConfirmDialog';
 import { isActiveJob } from '../lib/format';
-import type { DvaApi, JobItem, SessionInfo } from '../lib/types';
+import type { VidNoteApi, JobItem, SessionInfo } from '../lib/types';
 
 interface UseJobsOptions {
-  api: DvaApi;
+  api: VidNoteApi;
   session: SessionInfo | null;
   expired: boolean;
   epochRef: MutableRefObject<number>;

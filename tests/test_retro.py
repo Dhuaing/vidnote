@@ -1,14 +1,14 @@
-"""tests/test_retro.py —— dva retro 体检报告：证据聚合 + 建议工单规则。"""
+"""tests/test_retro.py —— vidnote retro 体检报告：证据聚合 + 建议工单规则。"""
 
 import json
 import time
 
 import pytest
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import Transcript, VideoMeta
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import Transcript, VideoMeta
 
 
 @pytest.fixture
@@ -27,7 +27,7 @@ def _seed(repo):
 
 def test_build_retro_full_report(cfg, tmp_path):
     """错误/降级/用量/体积四类证据进报告；P1 工单指向 retry-errors。"""
-    import dva.retro as rt
+    import vidnote.retro as rt
 
     cfg.paths.data.mkdir(parents=True, exist_ok=True)
     repo = Repo(connect(cfg.paths.db))
@@ -66,7 +66,7 @@ def test_build_retro_full_report(cfg, tmp_path):
 
 def test_build_retro_no_anomaly(cfg, tmp_path):
     """干净库 → 无待办工单，不误报。"""
-    import dva.retro as rt
+    import vidnote.retro as rt
 
     cfg.paths.data.mkdir(parents=True, exist_ok=True)
     repo = Repo(connect(cfg.paths.db))
@@ -81,7 +81,7 @@ def test_build_retro_no_anomaly(cfg, tmp_path):
 
 def test_build_retro_survives_corrupt_usage_line(cfg, tmp_path):
     """usage 流水单行坏（半截 JSON）→ 跳过该行不炸报告。"""
-    import dva.retro as rt
+    import vidnote.retro as rt
 
     cfg.paths.data.mkdir(parents=True, exist_ok=True)
     repo = Repo(connect(cfg.paths.db))

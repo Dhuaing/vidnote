@@ -4,12 +4,12 @@ import time
 
 import pytest
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.extract.media import Artifacts
-from dva.models import Segment, Transcript, VideoMeta
-from dva.pipeline.parallel import _Worker, run_extract_parallel
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.extract.media import Artifacts
+from vidnote.models import Segment, Transcript, VideoMeta
+from vidnote.pipeline.parallel import _Worker, run_extract_parallel
 
 
 @pytest.fixture
@@ -34,15 +34,15 @@ def _fake_wav(tmp_path):
 
 def _patch_common(monkeypatch, tmp_path, repo, wav):
     """mock 浏览器会话/读流/转写——worker 跑的是假转写（即时返回）。"""
-    import dva.db.repo as repo_mod
-    import dva.pipeline.parallel as par
-    import dva.pipeline.state as state
+    import vidnote.db.repo as repo_mod
+    import vidnote.pipeline.parallel as par
+    import vidnote.pipeline.state as state
 
     class Ctx:
         pass
 
-    monkeypatch.setattr("dva.browser.session.open_session", lambda cfg: Ctx())
-    monkeypatch.setattr("dva.browser.session.close_session", lambda ctx: None)
+    monkeypatch.setattr("vidnote.browser.session.open_session", lambda cfg: Ctx())
+    monkeypatch.setattr("vidnote.browser.session.close_session", lambda ctx: None)
     monkeypatch.setattr(repo_mod, "open_repo", lambda p: (None, repo))
     monkeypatch.setattr(state, "_read_with_selfheal",
                         lambda aid, cfg, r, ctx, row, need_audio, need_frames:
@@ -75,7 +75,7 @@ def test_parallel_asr_persists_like_serial(repo, cfg, monkeypatch, tmp_path):
 
 def test_parallel_held_ocr_after_asr(repo, cfg, monkeypatch, tmp_path):
     """asr+ocr：OCR 必须等 ASR 落库后带 transcript 提交（行为与串行一致）。"""
-    import dva.pipeline.parallel as par
+    import vidnote.pipeline.parallel as par
 
     wav = _fake_wav(tmp_path)
     _patch_common(monkeypatch, tmp_path, repo, wav)
@@ -84,7 +84,7 @@ def test_parallel_held_ocr_after_asr(repo, cfg, monkeypatch, tmp_path):
 
     def fake_ocr(frames, full_text, segments, cfg2):
         ocr_calls.append(full_text)  # 记录 OCR 拿到的 transcript
-        from dva.models import OcrFrame
+        from vidnote.models import OcrFrame
 
         return [OcrFrame(t=0.0, text="画面文字", conf=0.95)]
 
@@ -101,7 +101,7 @@ def test_parallel_held_ocr_after_asr(repo, cfg, monkeypatch, tmp_path):
 
 def test_parallel_asr_error_still_runs_ocr(repo, cfg, monkeypatch, tmp_path):
     """ASR 计算炸 → 该条记 error，但挂起的 OCR 不被拖死（活性）。"""
-    import dva.pipeline.parallel as par
+    import vidnote.pipeline.parallel as par
 
     wav = _fake_wav(tmp_path)
     _patch_common(monkeypatch, tmp_path, repo, wav)
@@ -110,9 +110,9 @@ def test_parallel_asr_error_still_runs_ocr(repo, cfg, monkeypatch, tmp_path):
         raise RuntimeError("模型崩了")
 
     monkeypatch.setattr(par, "_transcribe_job", boom)
-    from dva.models import OcrFrame
+    from vidnote.models import OcrFrame
 
-    monkeypatch.setattr("dva.extract.ocr_frames.run",  # 兜底串行 OCR 也不能触真引擎
+    monkeypatch.setattr("vidnote.extract.ocr_frames.run",  # 兜底串行 OCR 也不能触真引擎
                         lambda frames, full_text, segs, cfg2:
                         [OcrFrame(t=0.0, text="兜底", conf=0.9)])
     monkeypatch.setattr(par, "_ocr_job",
@@ -146,19 +146,19 @@ def test_worker_fifo_and_stop():
 
 
 def test_parallel_releases_lock_when_session_initialization_fails(repo, cfg, monkeypatch):
-    """并行模式 open_session 失败时不能留下 .dva.lock。"""
-    import dva.db.repo as repo_mod
+    """并行模式 open_session 失败时不能留下 .vidnote.lock。"""
+    import vidnote.db.repo as repo_mod
 
     monkeypatch.setattr(repo_mod, "open_repo", lambda p: (None, repo))
 
     def fail_open(_cfg):
         raise RuntimeError("parallel browser startup failed")
 
-    monkeypatch.setattr("dva.browser.session.open_session", fail_open)
+    monkeypatch.setattr("vidnote.browser.session.open_session", fail_open)
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     with pytest.raises(RuntimeError, match="parallel browser startup failed"):
         run_extract_parallel(cfg, "sec-test", steps=("asr",), console=silent)
-    assert not __import__("dva.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".dva.lock").held()
+    assert not __import__("vidnote.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".vidnote.lock").held()
 
 
 def test_worker_outstanding_includes_in_flight_job():
@@ -190,8 +190,8 @@ def test_worker_outstanding_includes_in_flight_job():
 
 def test_worker_ocr_error_is_recorded_on_ocr_step(repo, cfg):
     """worker 计算失败必须保留 kind，OCR 失败不能污染 ASR 状态。"""
-    from dva.models import Step
-    from dva.pipeline.parallel import _drain
+    from vidnote.models import Step
+    from vidnote.pipeline.parallel import _drain
 
     worker = _Worker()
     worker.results.put(("ocr", "a0", None, "OCR engine failed"))

@@ -56,13 +56,13 @@ jobs:
           npm run build
           npm run build:demo
 
-      # 前端源码与提交到 src/dva/static/upload 的产物必须同步，防止服务端托管旧包。
+      # 前端源码与提交到 src/vidnote/static/upload 的产物必须同步，防止服务端托管旧包。
       # diff 覆盖已跟踪文件的改动；status 额外覆盖 build 新增却未被提交的产物
       # （例如将来开启动态分包后的新 chunk）。
       - name: 校验静态产物与源码同步
         run: |
-          git diff --exit-code -- src/dva/static/upload
-          test -z "$(git status --porcelain -- src/dva/static/upload)"
+          git diff --exit-code -- src/vidnote/static/upload
+          test -z "$(git status --porcelain -- src/vidnote/static/upload)"
 
   postgres:
     name: 真机 PostgreSQL 契约测试
@@ -71,13 +71,13 @@ jobs:
       postgres:
         image: postgres:17-alpine
         env:
-          POSTGRES_USER: dva
-          POSTGRES_PASSWORD: dva
-          POSTGRES_DB: dva_test
+          POSTGRES_USER: vidnote
+          POSTGRES_PASSWORD: vidnote
+          POSTGRES_DB: vidnote_test
         ports:
           - "5432:5432"
         options: >-
-          --health-cmd "pg_isready -U dva -d dva_test"
+          --health-cmd "pg_isready -U vidnote -d vidnote_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
@@ -95,5 +95,5 @@ jobs:
       - name: Test
         env:
           PYTHONIOENCODING: utf-8
-          DVA_TEST_PG_URL: postgresql+psycopg://dva:dva@127.0.0.1:5432/dva_test
+          VIDNOTE_TEST_PG_URL: postgresql+psycopg://vidnote:vidnote@127.0.0.1:5432/vidnote_test
         run: pytest -q

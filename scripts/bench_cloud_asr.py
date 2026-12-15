@@ -21,9 +21,9 @@ def main() -> int:
     parser.add_argument("--out", default="")
     args = parser.parse_args()
 
-    key = os.environ.get("DVA_PROBE_KEY", "").strip()
+    key = os.environ.get("VIDNOTE_PROBE_KEY", "").strip()
     if not key:
-        raise SystemExit("DVA_PROBE_KEY missing")
+        raise SystemExit("VIDNOTE_PROBE_KEY missing")
     wav = Path(args.wav)
     encoded = base64.b64encode(wav.read_bytes()).decode("ascii")
     mime = {

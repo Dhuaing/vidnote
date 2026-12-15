@@ -15,11 +15,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 
-from dva.adapters.db import UserRepository, WorkspaceRepository, create_schema, make_postgres_engine
-from dva.adapters.db.core import analysis_jobs, media_objects, usage_ledger
-from dva.auth import AuthService, AuthSettings
-from dva.usage import UsageLedgerService
-from dva.web import create_app
+from vidnote.adapters.db import UserRepository, WorkspaceRepository, create_schema, make_postgres_engine
+from vidnote.adapters.db.core import analysis_jobs, media_objects, usage_ledger
+from vidnote.auth import AuthService, AuthSettings
+from vidnote.usage import UsageLedgerService
+from vidnote.web import create_app
 
 ORIGIN = "http://127.0.0.1:8001"
 SECRET = "gate-secret-key-0123456789-abcdefghij"
@@ -28,13 +28,13 @@ VIDEO = b"\x00\x00\x00\x18ftypisom" + b"x" * 40
 
 @pytest.fixture
 def gate(tmp_path, monkeypatch):
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run the G3 tenant gate")
-    monkeypatch.setenv("DVA_QUOTA_ENABLED", "1")
-    monkeypatch.setenv("DVA_QUOTA_MONTHLY_MINUTES", "2")
-    monkeypatch.setenv("DVA_QUOTA_RESERVE_MINUTES", "1")
-    monkeypatch.setenv("DVA_GLOBAL_BUDGET_MICROUNITS", "1000000")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run the G3 tenant gate")
+    monkeypatch.setenv("VIDNOTE_QUOTA_ENABLED", "1")
+    monkeypatch.setenv("VIDNOTE_QUOTA_MONTHLY_MINUTES", "2")
+    monkeypatch.setenv("VIDNOTE_QUOTA_RESERVE_MINUTES", "1")
+    monkeypatch.setenv("VIDNOTE_GLOBAL_BUDGET_MICROUNITS", "1000000")
 
     name = "gate_" + uuid4().hex
     admin = make_postgres_engine(url)
@@ -134,7 +134,7 @@ def test_lists_and_sessions_are_workspace_scoped(gate):
 
 def test_csrf_token_is_not_portable_between_sessions(gate):
     token_a = csrf(gate["alice"])
-    bob_cookie = gate["bob"].cookies.get("dva_session")
+    bob_cookie = gate["bob"].cookies.get("vidnote_session")
 
     # Alice's token with Bob's cookie.
     cross = gate["bob"].post("/api/auth/logout",
@@ -160,11 +160,11 @@ def test_cross_site_origin_is_rejected_even_with_valid_csrf(gate):
 
 def test_logout_invalidates_old_session_token(gate):
     alice = gate["alice"]
-    old_cookie = alice.cookies.get("dva_session")
+    old_cookie = alice.cookies.get("vidnote_session")
     assert alice.post("/api/auth/logout", headers=auth_headers(alice)).status_code == 200
 
     replay = TestClient(gate["app"], base_url=ORIGIN)
-    replay.cookies.set("dva_session", old_cookie)
+    replay.cookies.set("vidnote_session", old_cookie)
     assert replay.get("/api/session").json()["user"] is None
     assert replay.get("/api/jobs").status_code == 401
 

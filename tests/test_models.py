@@ -1,6 +1,6 @@
 """tests/test_models.py —— T1.1：模型解析收口的单元测试（零网络）。"""
 
-from dva.models import VideoMeta, parse_post_page
+from vidnote.models import VideoMeta, parse_post_page
 
 
 def _aweme(aweme_id="7412", desc="葱油拌面 #美食教程 #拌面", duration_ms=47000):

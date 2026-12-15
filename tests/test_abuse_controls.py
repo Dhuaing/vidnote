@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from dva.abuse import (
+from vidnote.abuse import (
     AbusePolicy,
     ActiveJobLimitExceeded,
     AdmissionRejected,
@@ -19,7 +19,7 @@ from dva.abuse import (
     next_month_start,
     paused_from_environment,
 )
-from dva.worker import PauseAwareStore
+from vidnote.worker import PauseAwareStore
 
 
 class _PausedGuard:
@@ -56,15 +56,15 @@ def test_slot_quota_coherence() -> None:
     ensure_policy_coherence(monthly_minutes=120, reserve_minutes=60, max_active_jobs=2)
     ensure_policy_coherence(monthly_minutes=None, reserve_minutes=5, max_active_jobs=9)
 
-    with pytest.raises(ValueError, match="DVA_QUOTA_MONTHLY_MINUTES"):
+    with pytest.raises(ValueError, match="VIDNOTE_QUOTA_MONTHLY_MINUTES"):
         ensure_policy_coherence(monthly_minutes=120, reserve_minutes=120, max_active_jobs=2)
-    with pytest.raises(ValueError, match="DVA_QUOTA_MONTHLY_MINUTES"):
+    with pytest.raises(ValueError, match="VIDNOTE_QUOTA_MONTHLY_MINUTES"):
         ensure_policy_coherence(monthly_minutes=600, reserve_minutes=400, max_active_jobs=2)
 
 
 def test_environment_defaults_are_self_hosted_safe(monkeypatch) -> None:
-    for key in ("DVA_MAX_ACTIVE_JOBS", "DVA_DAILY_JOB_LIMIT", "DVA_MONTHLY_JOB_LIMIT",
-                "DVA_DAILY_MEDIA_MINUTES", "DVA_SUBMISSIONS_PAUSED", "DVA_PAUSE_MESSAGE"):
+    for key in ("VIDNOTE_MAX_ACTIVE_JOBS", "VIDNOTE_DAILY_JOB_LIMIT", "VIDNOTE_MONTHLY_JOB_LIMIT",
+                "VIDNOTE_DAILY_MEDIA_MINUTES", "VIDNOTE_SUBMISSIONS_PAUSED", "VIDNOTE_PAUSE_MESSAGE"):
         monkeypatch.delenv(key, raising=False)
     guard = abuse_from_environment(object())
     assert guard.policy == AbusePolicy()
@@ -75,12 +75,12 @@ def test_environment_defaults_are_self_hosted_safe(monkeypatch) -> None:
 
 
 def test_environment_values_are_parsed_and_invalid_numbers_fail_fast(monkeypatch) -> None:
-    monkeypatch.setenv("DVA_MAX_ACTIVE_JOBS", "3")
-    monkeypatch.setenv("DVA_DAILY_JOB_LIMIT", "5")
-    monkeypatch.setenv("DVA_MONTHLY_JOB_LIMIT", "40")
-    monkeypatch.setenv("DVA_DAILY_MEDIA_MINUTES", "15")
-    monkeypatch.setenv("DVA_SUBMISSIONS_PAUSED", "yes")
-    monkeypatch.setenv("DVA_PAUSE_MESSAGE", "维护中")
+    monkeypatch.setenv("VIDNOTE_MAX_ACTIVE_JOBS", "3")
+    monkeypatch.setenv("VIDNOTE_DAILY_JOB_LIMIT", "5")
+    monkeypatch.setenv("VIDNOTE_MONTHLY_JOB_LIMIT", "40")
+    monkeypatch.setenv("VIDNOTE_DAILY_MEDIA_MINUTES", "15")
+    monkeypatch.setenv("VIDNOTE_SUBMISSIONS_PAUSED", "yes")
+    monkeypatch.setenv("VIDNOTE_PAUSE_MESSAGE", "维护中")
     guard = abuse_from_environment(object())
     assert guard.policy.max_active_jobs == 3
     assert guard.policy.daily_job_limit == 5
@@ -89,8 +89,8 @@ def test_environment_values_are_parsed_and_invalid_numbers_fail_fast(monkeypatch
     assert guard.policy.submissions_paused is True
     assert guard.policy.pause_message == "维护中"
 
-    monkeypatch.setenv("DVA_MAX_ACTIVE_JOBS", "lots")
-    with pytest.raises(ValueError, match="DVA_MAX_ACTIVE_JOBS"):
+    monkeypatch.setenv("VIDNOTE_MAX_ACTIVE_JOBS", "lots")
+    with pytest.raises(ValueError, match="VIDNOTE_MAX_ACTIVE_JOBS"):
         abuse_from_environment(object())
 
 

@@ -1,8 +1,8 @@
 """Unit tests: extract metadata plumbing and ASR cost settlement."""
 from __future__ import annotations
 
-from dva.application.uploads import UploadPipeline
-from dva.worker import QuotaSettlingStore
+from vidnote.application.uploads import UploadPipeline
+from vidnote.worker import QuotaSettlingStore
 
 
 class FakeArtifacts:
@@ -80,8 +80,8 @@ class FakeQuota:
 
 
 def _settle(progress, provider_env, monkeypatch):
-    monkeypatch.setenv("DVA_ASR_PROVIDER", provider_env)
-    monkeypatch.delenv("DVA_ASR_COST_MICROUNITS_PER_MINUTE", raising=False)
+    monkeypatch.setenv("VIDNOTE_ASR_PROVIDER", provider_env)
+    monkeypatch.delenv("VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE", raising=False)
     quota = FakeQuota()
     store = QuotaSettlingStore(FakeStore(progress), quota)
     store.claim_next()

@@ -1,13 +1,13 @@
-"""tests/test_evals.py —— dva eval 金标准回归：选样规则 + 只测不落库 + 轮间对比。"""
+"""tests/test_evals.py —— vidnote eval 金标准回归：选样规则 + 只测不落库 + 轮间对比。"""
 
 import json
 
 import pytest
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import Transcript, VideoMeta, VideoSummary
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import Transcript, VideoMeta, VideoSummary
 
 GOOD = VideoSummary(theme="美食", content_type="教程", one_liner="葱油拌面",
                     key_points=["三步"], entities=[], hook_analysis="先炸葱")
@@ -35,7 +35,7 @@ def _seed(repo):
 @pytest.fixture
 def eval_env(cfg, tmp_path, monkeypatch):
     """mock LLMClient（不 probe）与 summarize_video（按 aid 脚本应答），零成本零网络。"""
-    import dva.evals as ev
+    import vidnote.evals as ev
 
     cfg.paths.data.mkdir(parents=True, exist_ok=True)
     repo = Repo(connect(cfg.paths.db))
@@ -56,9 +56,9 @@ def eval_env(cfg, tmp_path, monkeypatch):
 
 def test_pick_golden_hard_first(cfg, tmp_path):
     """金标准选样：degraded 优先入选，赞高 structured 补足。"""
-    from dva.db.repo import Repo as R
-    from dva.db.schema import connect
-    from dva.evals import pick_golden
+    from vidnote.db.repo import Repo as R
+    from vidnote.db.schema import connect
+    from vidnote.evals import pick_golden
 
     repo = R(connect(tmp_path / "t.db"))
     _seed(repo)
@@ -98,7 +98,7 @@ def test_run_eval_no_db_write_and_delta(eval_env, cfg, monkeypatch):
 
 def test_run_eval_requires_samples(cfg, tmp_path, monkeypatch):
     """库内无 transcript+summaries → 明确报错。"""
-    import dva.evals as ev
+    import vidnote.evals as ev
 
     cfg.paths.data.mkdir(parents=True, exist_ok=True)
     repo = Repo(connect(cfg.paths.db))

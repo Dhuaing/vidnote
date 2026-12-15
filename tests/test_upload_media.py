@@ -3,8 +3,8 @@ from uuid import uuid4
 
 import pytest
 
-from dva.adapters.media.local_upload import LocalUploadExtractor
-from dva.application.jobs import LeaseLost
+from vidnote.adapters.media.local_upload import LocalUploadExtractor
+from vidnote.application.jobs import LeaseLost
 
 
 @pytest.fixture
@@ -34,13 +34,13 @@ def test_private_media_path_and_signature_validation(media):
 
 def test_child_is_killed_on_cancellation_and_does_not_receive_keys(media, monkeypatch):
     extractor, job, obj, _ = media
-    monkeypatch.setenv("DVA_DATABASE_URL", "must-not-reach-media-child")
-    monkeypatch.setenv("DVA_LLM_KEY", "must-not-reach-media-child")
+    monkeypatch.setenv("VIDNOTE_DATABASE_URL", "must-not-reach-media-child")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "must-not-reach-media-child")
     created = []
     class Child:
         def __init__(self, *args, **kwargs):
-            assert "DVA_DATABASE_URL" not in kwargs["env"]
-            assert "DVA_LLM_KEY" not in kwargs["env"]
+            assert "VIDNOTE_DATABASE_URL" not in kwargs["env"]
+            assert "VIDNOTE_LLM_KEY" not in kwargs["env"]
             created.append(self)
         def poll(self):
             return None
@@ -48,7 +48,7 @@ def test_child_is_killed_on_cancellation_and_does_not_receive_keys(media, monkey
         def check_cancelled(self):
             raise LeaseLost()
     killed = []
-    monkeypatch.setattr("dva.adapters.media.local_upload.subprocess.Popen", Child)
+    monkeypatch.setattr("vidnote.adapters.media.local_upload.subprocess.Popen", Child)
     monkeypatch.setattr(extractor, "_kill", lambda proc: killed.append(proc))
     with pytest.raises(LeaseLost):
         extractor(job, obj, Context())
@@ -60,8 +60,8 @@ def test_real_ffmpeg_child_handles_silent_video(tmp_path):
     import json
     import subprocess
     import sys
-    from dva.config import load_config
-    from dva.extract.media import find_ffmpeg, MediaError
+    from vidnote.config import load_config
+    from vidnote.extract.media import find_ffmpeg, MediaError
     try:
         ffmpeg = find_ffmpeg(load_config())
     except MediaError:
@@ -75,8 +75,8 @@ def test_real_ffmpeg_child_handles_silent_video(tmp_path):
 import sys
 from pathlib import Path
 from unittest.mock import patch
-from dva.worker_media import extract
-with patch('dva.extract.ocr_frames.run', return_value=[]):
+from vidnote.worker_media import extract
+with patch('vidnote.extract.ocr_frames.run', return_value=[]):
     extract(*(Path(p) for p in sys.argv[1:4]))
 """
     result = subprocess.run([sys.executable, "-c", script, str(source), str(output), str(tmp_path)],

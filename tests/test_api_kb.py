@@ -2,11 +2,11 @@
 
 import pytest
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import PointDraft, VideoMeta
-from dva.api import create_app
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import PointDraft, VideoMeta
+from vidnote.api import create_app
 
 PLAN = {"title": "装修避坑实战手册", "chapters": [
     {"title": "水电与隐蔽工程", "weight": "重", "points": ["验收"], "videos": "V1~V1"},
@@ -37,7 +37,7 @@ def kb_repo(tmp_path):
 @pytest.fixture
 def client(kb_repo, tmp_path, monkeypatch):
     repo, cfg = kb_repo
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     monkeypatch.setattr(ln, "load_toc_plan", lambda c, sec: PLAN)
     app = create_app(cfg)
@@ -63,7 +63,7 @@ def test_kb_endpoint_structure(client):
 
 def test_kb_endpoint_without_plan(client, monkeypatch):
     c, cfg, repo = client
-    import dva.nlp.learn as ln
+    import vidnote.nlp.learn as ln
 
     monkeypatch.setattr(ln, "load_toc_plan", lambda c, sec: None)
     data = c.get("/api/bloggers/sec-test/kb").json()
@@ -100,6 +100,6 @@ def test_point_status_whitelist_and_guard(client):
 
 def test_kb_job_requires_key(client, monkeypatch):
     c, cfg, repo = client
-    monkeypatch.setattr("dva.browser.profile.resolve_target", lambda t: "sec-test")
-    monkeypatch.delenv("DVA_LLM_KEY", raising=False)
+    monkeypatch.setattr("vidnote.browser.profile.resolve_target", lambda t: "sec-test")
+    monkeypatch.delenv("VIDNOTE_LLM_KEY", raising=False)
     assert c.post("/api/kb", json={"target": "sec-test"}).status_code == 400

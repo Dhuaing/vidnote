@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { ApiError } from '../lib/api';
-import type { DvaApi, JobItem, UploadProgress } from '../lib/types';
+import type { VidNoteApi, JobItem, UploadProgress } from '../lib/types';
 
 export function validateFile(file: File | null): string {
   if (!file) return '请选择一个视频。';
@@ -21,7 +21,7 @@ export function withResetHint(message: string, details?: Record<string, unknown>
 }
 
 interface UseUploadOptions {
-  api: DvaApi;
+  api: VidNoteApi;
   demo: boolean;
   expired: boolean;
   epochRef: MutableRefObject<number>;

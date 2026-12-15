@@ -1,8 +1,8 @@
 import { ReadingStudio } from '../components/ReadingStudio';
-import type { DvaApi, JobItem, ReadingSize } from '../lib/types';
+import type { VidNoteApi, JobItem, ReadingSize } from '../lib/types';
 
 interface ReaderPageProps {
-  api: DvaApi;
+  api: VidNoteApi;
   jobId: string;
   jobs: JobItem[];
   jobsState: 'loading' | 'ready' | 'error';

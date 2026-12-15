@@ -85,9 +85,9 @@ export function TopBar({
       <div className="topbar-start">
         <a className="brand-inline" href="#/overview">
           <span className="brand-mark" aria-hidden="true">
-            D
+            V
           </span>
-          <span className="brand-word">DVA</span>
+          <span className="brand-word">VidNote</span>
         </a>
         <span className="topbar-divider" aria-hidden="true" />
         <span id="breadcrumb" className="topbar-greeting">

@@ -68,7 +68,7 @@ def _worker(ready_queue, start_barrier, results_queue) -> None:
 
     from faster_whisper import WhisperModel
 
-    from dva.extract.asr import _decode_wav
+    from vidnote.extract.asr import _decode_wav
 
     peak = [_working_set_mb()]
     stopping = threading.Event()

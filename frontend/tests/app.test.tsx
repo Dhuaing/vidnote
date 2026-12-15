@@ -75,7 +75,7 @@ describe('App 路由与无障碍', () => {
     const sageOption = screen.getByLabelText('云松青苔');
     fireEvent.click(sageOption);
     expect(document.documentElement.dataset.palette).toBe('sage');
-    expect(localStorage.getItem('dva.ui.palette')).toBe('sage');
+    expect(localStorage.getItem('vidnote.ui.palette')).toBe('sage');
   });
 
   it('书架筛选打字不会误切换正文或重复请求 /result', async () => {

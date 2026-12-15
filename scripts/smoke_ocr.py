@@ -5,8 +5,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from dva.config import load_config
-from dva.extract.ocr_frames import run
+from vidnote.config import load_config
+from vidnote.extract.ocr_frames import run
 
 frames_dir = Path("data/media/7700998050681448875_frames")
 frames = sorted(frames_dir.glob("f_*.jpg"))

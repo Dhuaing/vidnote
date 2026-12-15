@@ -10,12 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 
-from dva.adapters.db import UserRepository, WorkspaceRepository, create_schema, make_postgres_engine
-from dva.adapters.db.core import usage_ledger
-from dva.auth import AuthService, AuthSettings
-from dva.nlp.client import _record_usage
-from dva.usage import GlobalBudgetExceeded, UsageLedgerService, UsagePolicy
-from dva.web import create_app
+from vidnote.adapters.db import UserRepository, WorkspaceRepository, create_schema, make_postgres_engine
+from vidnote.adapters.db.core import usage_ledger
+from vidnote.auth import AuthService, AuthSettings
+from vidnote.nlp.client import _record_usage
+from vidnote.usage import GlobalBudgetExceeded, UsageLedgerService, UsagePolicy
+from vidnote.web import create_app
 
 ORIGIN = "http://127.0.0.1:8001"
 SECRET = "usage-secret-key-0123456789-abcdefghij"
@@ -24,12 +24,12 @@ VIDEO = b"\x00\x00\x00\x18ftypisom" + b"x" * 40
 
 @pytest.fixture
 def space(tmp_path, monkeypatch):
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run usage ledger tests")
-    monkeypatch.setenv("DVA_QUOTA_ENABLED", "1")
-    monkeypatch.setenv("DVA_QUOTA_MONTHLY_MINUTES", "120")
-    monkeypatch.setenv("DVA_GLOBAL_BUDGET_MICROUNITS", "1000000")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run usage ledger tests")
+    monkeypatch.setenv("VIDNOTE_QUOTA_ENABLED", "1")
+    monkeypatch.setenv("VIDNOTE_QUOTA_MONTHLY_MINUTES", "120")
+    monkeypatch.setenv("VIDNOTE_GLOBAL_BUDGET_MICROUNITS", "1000000")
     name = "usage_test_" + uuid4().hex
     admin = make_postgres_engine(url)
     with admin.begin() as conn:

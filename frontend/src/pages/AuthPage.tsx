@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { Icon } from '../components/Icons';
-import type { DvaApi, SessionInfo } from '../lib/types';
+import type { VidNoteApi, SessionInfo } from '../lib/types';
 
 interface AuthPageProps {
-  api: DvaApi;
+  api: VidNoteApi;
   route: string;
   params: URLSearchParams;
   demo: boolean;
@@ -25,7 +25,7 @@ export function AuthPage({
 }: AuthPageProps) {
   const [email, setEmail] = useState(defaultEmail);
   const [password, setPassword] = useState('');
-  const [inviteCode, setInviteCode] = useState(demo ? 'DVA-DEMO' : '');
+  const [inviteCode, setInviteCode] = useState(demo ? 'VIDNOTE-DEMO' : '');
   const [token, setToken] = useState(params.get('token') || (demo ? 'demo-token' : ''));
   const [showPwd, setShowPwd] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -92,7 +92,7 @@ export function AuthPage({
   return (
     <section className="auth-page">
       <div className="auth-intro">
-        <p className="section-kicker">DVA · 视频经验知识库</p>
+        <p className="section-kicker">VidNote · 视频经验知识库</p>
         <h2>把零散经验视频，整理成可核对的案头手册</h2>
         <p className="muted">
           每一条归纳结论都可以回到原始转写与时间点核对。你的学习空间默认私有，不向他人公开。
@@ -105,7 +105,7 @@ export function AuthPage({
 
         {demo && (
           <p className="inline-note">
-            当前处于交互演示模式，不会发起真实网络请求。演示邀请码为 <code>DVA-DEMO</code>。
+            当前处于交互演示模式，不会发起真实网络请求。演示邀请码为 <code>VIDNOTE-DEMO</code>。
           </p>
         )}
 

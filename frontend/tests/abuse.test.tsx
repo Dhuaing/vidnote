@@ -4,7 +4,7 @@ import { NewAnalysisPage } from '../src/pages/NewAnalysisPage';
 import { OverviewPage } from '../src/pages/OverviewPage';
 import { UsagePage } from '../src/pages/UsagePage';
 import { withResetHint } from '../src/hooks/useUpload';
-import type { DvaApi, SessionInfo, UsageInfo } from '../src/lib/types';
+import type { VidNoteApi, SessionInfo, UsageInfo } from '../src/lib/types';
 
 function session(paused: boolean): SessionInfo {
   return {
@@ -17,8 +17,8 @@ function session(paused: boolean): SessionInfo {
   };
 }
 
-function apiWithUsage(usage: UsageInfo): DvaApi {
-  return { usage: vi.fn().mockResolvedValue(usage) } as unknown as DvaApi;
+function apiWithUsage(usage: UsageInfo): VidNoteApi {
+  return { usage: vi.fn().mockResolvedValue(usage) } as unknown as VidNoteApi;
 }
 
 const usage: UsageInfo = {

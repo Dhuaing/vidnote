@@ -1,4 +1,4 @@
-"""Real PostgreSQL lifecycle checks; DVA_TEST_PG_URL must point to a test DB."""
+"""Real PostgreSQL lifecycle checks; VIDNOTE_TEST_PG_URL must point to a test DB."""
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -7,17 +7,17 @@ from uuid import uuid4
 import pytest
 from sqlalchemy import text
 
-from dva.adapters.db import (
+from vidnote.adapters.db import (
     JobRepository, UserRepository, WorkspaceRepository, create_schema, make_postgres_engine,
 )
-from dva.application.jobs import JobWorker, RetryableJobError
+from vidnote.application.jobs import JobWorker, RetryableJobError
 
 
 @pytest.fixture
 def jobs():
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL for real PostgreSQL lifecycle tests")
+        pytest.skip("set VIDNOTE_TEST_PG_URL for real PostgreSQL lifecycle tests")
     schema = "job_test_" + uuid4().hex
     admin = make_postgres_engine(url)
     with admin.begin() as conn:
@@ -177,10 +177,10 @@ def test_worker_renews_during_long_stage(jobs):
 
 
 def test_owner_authorization_and_fenced_artifact_writes(jobs):
-    from dva.adapters.db.job_artifacts import UploadArtifacts
-    from dva.application.jobs import LeaseLost
+    from vidnote.adapters.db.job_artifacts import UploadArtifacts
+    from vidnote.application.jobs import LeaseLost
     from sqlalchemy import func, select
-    from dva.adapters.db.core import videos
+    from vidnote.adapters.db.core import videos
     repo, job, engine = jobs
     store = UploadArtifacts(engine)
     assert store.authorize(job)
@@ -202,9 +202,9 @@ def test_owner_authorization_and_fenced_artifact_writes(jobs):
 
 
 def test_upload_pipeline_persists_verified_sources_and_reuses_artifacts(jobs):
-    from dva.adapters.db.job_artifacts import UploadArtifacts
-    from dva.application.uploads import UploadPipeline
-    from dva.adapters.db.core import knowledge_points, knowledge_point_sources, videos
+    from vidnote.adapters.db.job_artifacts import UploadArtifacts
+    from vidnote.application.uploads import UploadPipeline
+    from vidnote.adapters.db.core import knowledge_points, knowledge_point_sources, videos
     from sqlalchemy import func, select
     repo, job, engine = jobs
     store = UploadArtifacts(engine)
@@ -223,7 +223,7 @@ def test_upload_pipeline_persists_verified_sources_and_reuses_artifacts(jobs):
         return {"full_text": "先备份再修改", "segments": [{"start": 1, "end": 3, "text": "先备份再修改"}], "ocr": []}
     pipeline = UploadPipeline(store, extractor, LLM, model="test-model")
     claimed = repo.claim_next(lease_until=datetime.now(timezone.utc) + timedelta(seconds=60))
-    from dva.application.jobs import JobContext
+    from vidnote.application.jobs import JobContext
     ctx = JobContext(repo, claimed, store.authorize, 60)
     pipeline.extract(ctx)
     pipeline.knowledge(ctx)
@@ -247,14 +247,14 @@ def test_worker_process_check_and_disabled_owner(jobs):
     with engine.connect() as conn:
         schema = conn.execute(text("select current_schema()" )).scalar_one()
     url = engine.url.update_query_dict({"options": f"-csearch_path={schema}"}).render_as_string(hide_password=False)
-    env = {**os.environ, "DVA_DATABASE_URL": url, "DVA_LLM_KEY": "test-no-provider-call"}
-    checked = subprocess.run([sys.executable, "-m", "dva.worker", "--check"], env=env,
+    env = {**os.environ, "VIDNOTE_DATABASE_URL": url, "VIDNOTE_LLM_KEY": "test-no-provider-call"}
+    checked = subprocess.run([sys.executable, "-m", "vidnote.worker", "--check"], env=env,
                              capture_output=True, text=True, timeout=20)
     assert checked.returncode == 0, checked.stderr
     assert "WORKER_DATABASE_READY" in checked.stderr
     assert repo.get_owned(workspace_id=job["workspace_id"], job_id=job["id"])["status"] == "queued"
     UserRepository(engine).update_status(job["created_by"], "disabled")
-    executed = subprocess.run([sys.executable, "-m", "dva.worker", "--once"], env=env,
+    executed = subprocess.run([sys.executable, "-m", "vidnote.worker", "--once"], env=env,
                               capture_output=True, text=True, timeout=20)
     assert executed.returncode == 0, executed.stderr
     stored = repo.get_owned(workspace_id=job["workspace_id"], job_id=job["id"])
@@ -266,20 +266,20 @@ def test_worker_process_crash_is_reclaimed(jobs, tmp_path):
     import subprocess
     import sys
     import time
-    from dva.adapters.db.job_artifacts import UploadArtifacts
+    from vidnote.adapters.db.job_artifacts import UploadArtifacts
     repo, job, engine = jobs
     with engine.connect() as conn:
         schema = conn.execute(text("select current_schema()")).scalar_one()
     url = engine.url.update_query_dict({"options": f"-csearch_path={schema}"}).render_as_string(hide_password=False)
-    env = {**os.environ, "DVA_DATABASE_URL": url, "DVA_LLM_KEY": "no-provider-call"}
+    env = {**os.environ, "VIDNOTE_DATABASE_URL": url, "VIDNOTE_LLM_KEY": "no-provider-call"}
     marker = tmp_path / "stage-started"
     script = """
 import sys, time
 from pathlib import Path
-import dva.worker as entry
-from dva.adapters.db.job_artifacts import UploadArtifacts
-from dva.adapters.db import JobRepository
-from dva.application.jobs import JobWorker
+import vidnote.worker as entry
+from vidnote.adapters.db.job_artifacts import UploadArtifacts
+from vidnote.adapters.db import JobRepository
+from vidnote.application.jobs import JobWorker
 def factory(engine, **kwargs):
     def stage(ctx):
         Path(sys.argv[1]).write_text('ready')

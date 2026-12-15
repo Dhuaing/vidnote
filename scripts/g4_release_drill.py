@@ -10,8 +10,8 @@ machine-readable JSON evidence report (no secrets or PII leaked):
    settled usage ledger) + account cascade delete (immediate 401 revocation,
    zero rows across all tables for user_id/workspace_id, zero disk files,
    measured latency vs 7-day primary SLA).
-3. Zero-Downtime Key Rotation: ``DVA_SECRET_KEY`` dual-check rotation,
-   ``DVA_OPS_TOKEN`` dual-check rotation, and file-backed platform key swap.
+3. Zero-Downtime Key Rotation: ``VIDNOTE_SECRET_KEY`` dual-check rotation,
+   ``VIDNOTE_OPS_TOKEN`` dual-check rotation, and file-backed platform key swap.
 4. Cost Ceiling & Operations: 80% budget warning -> 100% budget circuit breaker
    (429 upload + 503 /api/ops/status + CLI --ops exit 3) + ``--pause/--resume``.
 5. Source Connector Audit: route enumeration + negative probes confirming the
@@ -19,8 +19,8 @@ machine-readable JSON evidence report (no secrets or PII leaked):
    scraping endpoints).
 
 Usage (PowerShell):
-    $env:DVA_TEST_PG_URL = "postgresql+psycopg://dva:dva@127.0.0.1:55432/dva_test"
-    .\.venv\Scripts\python.exe scripts\g4_release_drill.py --pg-container dva-g1-pg
+    $env:VIDNOTE_TEST_PG_URL = "postgresql+psycopg://vidnote:vidnote@127.0.0.1:55432/vidnote_test"
+    .\.venv\Scripts\python.exe scripts\g4_release_drill.py --pg-container vidnote-g1-pg
 """
 
 from __future__ import annotations
@@ -43,19 +43,19 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
 
-from dva.abuse import abuse_from_environment
-from dva.adapters.db import (
+from vidnote.abuse import abuse_from_environment
+from vidnote.adapters.db import (
     JobRepository,
     make_postgres_engine,
     metadata,
 )
-from dva.adapters.db.core import usage_ledger
-from dva.adapters.db.job_artifacts import UploadArtifacts
-from dva.auth import AuthService, AuthSettings
-from dva.config import read_secret
-from dva.quota import quota_from_environment
-from dva.usage import usage_from_environment
-from dva import web
+from vidnote.adapters.db.core import usage_ledger
+from vidnote.adapters.db.job_artifacts import UploadArtifacts
+from vidnote.auth import AuthService, AuthSettings
+from vidnote.config import read_secret
+from vidnote.quota import quota_from_environment
+from vidnote.usage import usage_from_environment
+from vidnote import web
 
 ORIGIN = "https://hosted-drill.example.com"
 VIDEO_BYTES = b"\x00\x00\x00\x18ftypisom" + b"g4drill" * 64
@@ -195,10 +195,10 @@ def _table_counts(engine) -> dict[str, int]:
 
 def run_drill(*, pg_url: str, pg_container: str) -> dict:
     suffix = uuid4().hex[:8]
-    src_db = f"dva_g4_src_{suffix}"
-    dst_db = f"dva_g4_dst_{suffix}"
+    src_db = f"vidnote_g4_src_{suffix}"
+    dst_db = f"vidnote_g4_dst_{suffix}"
     parsed = make_url(pg_url)
-    pg_user = parsed.username or "dva"
+    pg_user = parsed.username or "vidnote"
 
     src_url = _create_temp_db(pg_url, src_db)
     dst_url = _create_temp_db(pg_url, dst_db)
@@ -206,7 +206,7 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
     dst_engine = make_postgres_engine(dst_url)
 
     try:
-        with TemporaryDirectory(prefix="dva-g4-drill-") as tmp:
+        with TemporaryDirectory(prefix="vidnote-g4-drill-") as tmp:
             tmp_path = Path(tmp)
             media_root = tmp_path / "private_media"
             secrets_dir = tmp_path / "secrets"
@@ -224,26 +224,26 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
             llm_key_file.write_text("sk-drill-key-version-1-placeholder\n", encoding="utf-8")
 
             base_env = {
-                "DVA_HOSTED_ACCOUNTS": "1",
-                "DVA_QUOTA_ENABLED": "1",
-                "DVA_QUOTA_MONTHLY_MINUTES": "120",
-                "DVA_QUOTA_RESERVE_MINUTES": "30",
-                "DVA_MAX_ACTIVE_JOBS": "1",
-                "DVA_DAILY_JOB_LIMIT": "5",
-                "DVA_DAILY_MEDIA_MINUTES": "60",
-                "DVA_GLOBAL_BUDGET_MICROUNITS": "10000",
-                "DVA_OPS_TOKEN": None,
-                "DVA_OPS_TOKEN_FILE": str(ops_v1_file),
-                "DVA_OPS_TOKEN_PREVIOUS": None,
-                "DVA_OPS_TOKEN_PREVIOUS_FILE": None,
-                "DVA_SECRET_KEY": None,
-                "DVA_SECRET_KEY_FILE": str(secret_v1_file),
-                "DVA_SECRET_KEY_PREVIOUS": None,
-                "DVA_SECRET_KEY_PREVIOUS_FILE": None,
-                "DVA_LLM_KEY": None,
-                "DVA_LLM_KEY_FILE": str(llm_key_file),
-                "DVA_SUBMISSIONS_PAUSED": "0",
-                "DVA_ASR_PROVIDER": "local",
+                "VIDNOTE_HOSTED_ACCOUNTS": "1",
+                "VIDNOTE_QUOTA_ENABLED": "1",
+                "VIDNOTE_QUOTA_MONTHLY_MINUTES": "120",
+                "VIDNOTE_QUOTA_RESERVE_MINUTES": "30",
+                "VIDNOTE_MAX_ACTIVE_JOBS": "1",
+                "VIDNOTE_DAILY_JOB_LIMIT": "5",
+                "VIDNOTE_DAILY_MEDIA_MINUTES": "60",
+                "VIDNOTE_GLOBAL_BUDGET_MICROUNITS": "10000",
+                "VIDNOTE_OPS_TOKEN": None,
+                "VIDNOTE_OPS_TOKEN_FILE": str(ops_v1_file),
+                "VIDNOTE_OPS_TOKEN_PREVIOUS": None,
+                "VIDNOTE_OPS_TOKEN_PREVIOUS_FILE": None,
+                "VIDNOTE_SECRET_KEY": None,
+                "VIDNOTE_SECRET_KEY_FILE": str(secret_v1_file),
+                "VIDNOTE_SECRET_KEY_PREVIOUS": None,
+                "VIDNOTE_SECRET_KEY_PREVIOUS_FILE": None,
+                "VIDNOTE_LLM_KEY": None,
+                "VIDNOTE_LLM_KEY_FILE": str(llm_key_file),
+                "VIDNOTE_SUBMISSIONS_PAUSED": "0",
+                "VIDNOTE_ASR_PROVIDER": "local",
             }
 
             with _env_patch(base_env):
@@ -255,7 +255,7 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
 
                 auth_v1 = AuthService(
                     src_engine,
-                    AuthSettings(secret_key=read_secret("DVA_SECRET_KEY")),
+                    AuthSettings(secret_key=read_secret("VIDNOTE_SECRET_KEY")),
                 )
                 app = web.create_app(
                     src_engine, media_root=media_root, workspace_id=boot_ws,
@@ -287,7 +287,7 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
                 )
                 assert login.status_code == 200, login.text
                 csrf_v1 = login.json()["csrf_token"]
-                alice_cookie = login.cookies.get("dva_session")
+                alice_cookie = login.cookies.get("vidnote_session")
                 sess = client.get("/api/session").json()
                 alice_ws = sess["workspace"]["id"]
                 alice_uid = sess["user"]["id"]
@@ -365,16 +365,16 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
                 # ============================================================
                 # 2a. Overlap: active=V2, previous=V1
                 with _env_patch({
-                    "DVA_SECRET_KEY_FILE": str(secret_v2_file),
-                    "DVA_SECRET_KEY_PREVIOUS_FILE": str(secret_v1_file),
-                    "DVA_OPS_TOKEN_FILE": str(ops_v2_file),
-                    "DVA_OPS_TOKEN_PREVIOUS_FILE": str(ops_v1_file),
+                    "VIDNOTE_SECRET_KEY_FILE": str(secret_v2_file),
+                    "VIDNOTE_SECRET_KEY_PREVIOUS_FILE": str(secret_v1_file),
+                    "VIDNOTE_OPS_TOKEN_FILE": str(ops_v2_file),
+                    "VIDNOTE_OPS_TOKEN_PREVIOUS_FILE": str(ops_v1_file),
                 }):
                     auth_overlap = AuthService(
                         src_engine,
                         AuthSettings(
-                            secret_key=read_secret("DVA_SECRET_KEY"),
-                            previous_secret_key=read_secret("DVA_SECRET_KEY_PREVIOUS"),
+                            secret_key=read_secret("VIDNOTE_SECRET_KEY"),
+                            previous_secret_key=read_secret("VIDNOTE_SECRET_KEY_PREVIOUS"),
                         ),
                     )
                     app_overlap = web.create_app(
@@ -382,7 +382,7 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
                         origin=ORIGIN, cleanup_interval=0, hosted_auth=auth_overlap,
                     )
                     c_overlap = TestClient(app_overlap, base_url=ORIGIN)
-                    c_overlap.cookies.set("dva_session", alice_cookie)
+                    c_overlap.cookies.set("vidnote_session", alice_cookie)
 
                     # Old CSRF V1 works during overlap
                     up2 = c_overlap.post(
@@ -402,21 +402,21 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
 
                 # 2b. Finalize: active=V2 only
                 with _env_patch({
-                    "DVA_SECRET_KEY_FILE": str(secret_v2_file),
-                    "DVA_SECRET_KEY_PREVIOUS_FILE": None,
-                    "DVA_OPS_TOKEN_FILE": str(ops_v2_file),
-                    "DVA_OPS_TOKEN_PREVIOUS_FILE": None,
+                    "VIDNOTE_SECRET_KEY_FILE": str(secret_v2_file),
+                    "VIDNOTE_SECRET_KEY_PREVIOUS_FILE": None,
+                    "VIDNOTE_OPS_TOKEN_FILE": str(ops_v2_file),
+                    "VIDNOTE_OPS_TOKEN_PREVIOUS_FILE": None,
                 }):
                     auth_v2 = AuthService(
                         src_engine,
-                        AuthSettings(secret_key=read_secret("DVA_SECRET_KEY")),
+                        AuthSettings(secret_key=read_secret("VIDNOTE_SECRET_KEY")),
                     )
                     app_v2 = web.create_app(
                         src_engine, media_root=media_root, workspace_id=boot_ws,
                         origin=ORIGIN, cleanup_interval=0, hosted_auth=auth_v2,
                     )
                     c_v2 = TestClient(app_v2, base_url=ORIGIN)
-                    c_v2.cookies.set("dva_session", alice_cookie)
+                    c_v2.cookies.set("vidnote_session", alice_cookie)
 
                     # Old CSRF V1 rejected, new CSRF V2 accepted
                     assert c_v2.post(
@@ -435,7 +435,7 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
                     tmp_key = secrets_dir / "llm_key.txt.new"
                     tmp_key.write_text(llm_v2_sentinel + "\n", encoding="utf-8")
                     tmp_key.replace(llm_key_file)
-                    assert read_secret("DVA_LLM_KEY") == llm_v2_sentinel
+                    assert read_secret("VIDNOTE_LLM_KEY") == llm_v2_sentinel
                     # Confirm no secret leaked in session or ops responses
                     ops_body = c_v2.get("/api/ops/status", headers={"X-Ops-Token": OPS_V2}).text
                     assert llm_v2_sentinel not in ops_body
@@ -491,7 +491,7 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
 
                     # CLI --ops returns exit 3 on alert (capture stdout so drill output stays single JSON)
                     ops_stdout = io.StringIO()
-                    with _env_patch({"DVA_DATABASE_URL": src_url, "DVA_DATABASE_URL_FILE": None}):
+                    with _env_patch({"VIDNOTE_DATABASE_URL": src_url, "VIDNOTE_DATABASE_URL_FILE": None}):
                         with redirect_stdout(ops_stdout):
                             cli_ops_rc = web.main(["--ops"])
                     assert cli_ops_rc == 3
@@ -588,7 +588,7 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
 
                     # Immediate revocation: old cookie is 401
                     c_stale = TestClient(app_v2, base_url=ORIGIN)
-                    c_stale.cookies.set("dva_session", alice_cookie)
+                    c_stale.cookies.set("vidnote_session", alice_cookie)
                     assert c_stale.get("/api/jobs").status_code == 401
 
                     # Full-table zero-residue scan for alice_uid / alice_ws across all tables
@@ -664,11 +664,11 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run G4 Hosted Release Acceptance Drill")
-    parser.add_argument("--pg-url", default=os.environ.get("DVA_TEST_PG_URL", ""))
-    parser.add_argument("--pg-container", default="dva-g1-pg")
+    parser.add_argument("--pg-url", default=os.environ.get("VIDNOTE_TEST_PG_URL", ""))
+    parser.add_argument("--pg-container", default="vidnote-g1-pg")
     args = parser.parse_args()
     if not args.pg_url:
-        raise SystemExit("DVA_TEST_PG_URL (or --pg-url) is required")
+        raise SystemExit("VIDNOTE_TEST_PG_URL (or --pg-url) is required")
     report = run_drill(pg_url=args.pg_url, pg_container=args.pg_container)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

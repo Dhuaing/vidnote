@@ -14,7 +14,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 
-from dva.adapters.db import (
+from vidnote.adapters.db import (
     BloggerVideoRepository,
     UserRepository,
     WorkspaceRepository,
@@ -25,7 +25,7 @@ from dva.adapters.db import (
     migrated_point_uuid,
     open_readonly_repo,
 )
-from dva.adapters.db.core import (
+from vidnote.adapters.db.core import (
     analysis_jobs,
     bloggers,
     knowledge_point_sources,
@@ -34,9 +34,9 @@ from dva.adapters.db.core import (
     transcripts,
     videos,
 )
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import BlogMeta, OcrFrame, PointDraft, Segment, Transcript, VideoMeta, VideoSummary
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import BlogMeta, OcrFrame, PointDraft, Segment, Transcript, VideoMeta, VideoSummary
 
 
 class _Result:
@@ -396,8 +396,8 @@ def _seed_legacy_sqlite(db_path) -> None:
 
 
 def test_backup_and_readonly_repo_never_modify_source(tmp_path) -> None:
-    src = tmp_path / "dva.db"
-    backup = tmp_path / "backup" / "dva.bak.db"
+    src = tmp_path / "vidnote.db"
+    backup = tmp_path / "backup" / "vidnote.bak.db"
     _seed_legacy_sqlite(src)
 
     before_sha = hashlib.sha256(src.read_bytes()).hexdigest()
@@ -420,8 +420,8 @@ def test_backup_and_readonly_repo_never_modify_source(tmp_path) -> None:
 
 
 def test_migrate_sqlite_to_postgres_is_idempotent_and_preserves_provenance(tmp_path) -> None:
-    src = tmp_path / "dva.db"
-    backup = tmp_path / "dva.backup.db"
+    src = tmp_path / "vidnote.db"
+    backup = tmp_path / "vidnote.backup.db"
     _seed_legacy_sqlite(src)
     before_sha = hashlib.sha256(src.read_bytes()).hexdigest()
 
@@ -473,9 +473,9 @@ def test_migrate_sqlite_to_postgres_is_idempotent_and_preserves_provenance(tmp_p
 
 @pytest.fixture
 def pg_engine():
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run real PostgreSQL G1 tests")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run real PostgreSQL G1 tests")
     schema = "g1_test_" + uuid4().hex
     admin = make_postgres_engine(url)
     with admin.begin() as conn:
@@ -492,7 +492,7 @@ def pg_engine():
 
 
 def test_migrate_sqlite_to_real_postgres_idempotent(tmp_path, pg_engine) -> None:
-    src = tmp_path / "dva.db"
+    src = tmp_path / "vidnote.db"
     _seed_legacy_sqlite(src)
 
     r1 = migrate_sqlite_to_postgres(

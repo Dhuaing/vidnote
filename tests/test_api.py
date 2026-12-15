@@ -7,11 +7,11 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import Transcript, VideoMeta
-from dva.api import JOBS, create_app
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import Transcript, VideoMeta
+from vidnote.api import JOBS, create_app
 
 
 @pytest.fixture
@@ -53,12 +53,12 @@ def _wait_job(client, job_id, timeout=5.0):
 def test_extract_job_lifecycle(client, monkeypatch, tmp_path):
     """extract → job 线程跑 mock run_extract → done + result + 进度行。"""
     c, cfg, repo = client
-    import dva.pipeline.state as state
+    import vidnote.pipeline.state as state
 
-    monkeypatch.setattr("dva.browser.profile.resolve_target",
+    monkeypatch.setattr("vidnote.browser.profile.resolve_target",
                         lambda t: "sec-test")
-    monkeypatch.setattr("dva.browser.session.open_session", lambda cfg: object())
-    monkeypatch.setattr("dva.browser.session.close_session", lambda ctx: None)
+    monkeypatch.setattr("vidnote.browser.session.open_session", lambda cfg: object())
+    monkeypatch.setattr("vidnote.browser.session.close_session", lambda ctx: None)
 
     def fake_extract(cfg_, sec_uid, steps=(), limit=0, console=None, lock=None):
         console.print("进度行1")
@@ -80,16 +80,16 @@ def test_discover_reserves_browser_lock_for_background_job(client, monkeypatch):
     c, cfg, repo = client
     entered = threading.Event()
     finish = threading.Event()
-    monkeypatch.setattr("dva.browser.profile.resolve_target", lambda t: "sec-test")
-    monkeypatch.setattr("dva.browser.session.open_session", lambda cfg: object())
-    monkeypatch.setattr("dva.browser.session.close_session", lambda ctx: None)
+    monkeypatch.setattr("vidnote.browser.profile.resolve_target", lambda t: "sec-test")
+    monkeypatch.setattr("vidnote.browser.session.open_session", lambda cfg: object())
+    monkeypatch.setattr("vidnote.browser.session.close_session", lambda ctx: None)
 
     def collect(*args, **kwargs):
         entered.set()
         assert finish.wait(3)
         return None, []
 
-    monkeypatch.setattr("dva.browser.post_list.open_profile_and_collect", collect)
+    monkeypatch.setattr("vidnote.browser.post_list.open_profile_and_collect", collect)
     first = c.post("/api/bloggers", json={"target": "sec-test"})
     assert first.status_code == 200
     assert entered.wait(2)
@@ -100,17 +100,17 @@ def test_discover_reserves_browser_lock_for_background_job(client, monkeypatch):
     finish.set()
     status = _wait_job(c, first.json()["job_id"])
     assert status["status"] == "done"
-    assert not __import__("dva.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".dva.lock").held()
+    assert not __import__("vidnote.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".vidnote.lock").held()
 
 
 def test_extract_parallel_flag_routes(client, monkeypatch, tmp_path):
     c, cfg, repo = client
-    import dva.pipeline.parallel as par
-    import dva.pipeline.state as state
+    import vidnote.pipeline.parallel as par
+    import vidnote.pipeline.state as state
 
-    monkeypatch.setattr("dva.browser.profile.resolve_target", lambda t: "sec-test")
-    monkeypatch.setattr("dva.browser.session.open_session", lambda cfg: object())
-    monkeypatch.setattr("dva.browser.session.close_session", lambda ctx: None)
+    monkeypatch.setattr("vidnote.browser.profile.resolve_target", lambda t: "sec-test")
+    monkeypatch.setattr("vidnote.browser.session.open_session", lambda cfg: object())
+    monkeypatch.setattr("vidnote.browser.session.close_session", lambda ctx: None)
     called = {"par": 0, "seq": 0}
 
     monkeypatch.setattr(state, "run_extract",
@@ -126,17 +126,17 @@ def test_extract_parallel_flag_routes(client, monkeypatch, tmp_path):
 def test_extract_conflict_when_locked(client, monkeypatch, tmp_path):
     c, cfg, repo = client
     # pid 用当前存活进程（pid=1 之类死号会被死-PID 陈旧判定接管，测不到 409）
-    (tmp_path / ".dva.lock").write_text(
+    (tmp_path / ".vidnote.lock").write_text(
         json.dumps({"pid": os.getpid(), "ts": int(time.time())}), encoding="utf-8")
-    monkeypatch.setattr("dva.browser.profile.resolve_target", lambda t: "sec-test")
+    monkeypatch.setattr("vidnote.browser.profile.resolve_target", lambda t: "sec-test")
     r = c.post("/api/extract", json={"target": "x"})
     assert r.status_code == 409
 
 
 def test_summarize_requires_key(client, monkeypatch):
     c, cfg, repo = client
-    monkeypatch.setattr("dva.browser.profile.resolve_target", lambda t: "sec-test")
-    monkeypatch.delenv("DVA_LLM_KEY", raising=False)
+    monkeypatch.setattr("vidnote.browser.profile.resolve_target", lambda t: "sec-test")
+    monkeypatch.delenv("VIDNOTE_LLM_KEY", raising=False)
     r = c.post("/api/summarize", json={"target": "x"})
     assert r.status_code == 400
 
@@ -181,25 +181,25 @@ def test_job_404_after_restart(client):
 def test_discover_releases_lock_even_if_browser_close_fails(client, monkeypatch):
     """discover 的 close_session 抛异常时，后台 job 仍须释放浏览器锁。"""
     c, cfg, repo = client
-    monkeypatch.setattr("dva.browser.profile.resolve_target", lambda t: "sec-test")
-    monkeypatch.setattr("dva.browser.session.open_session", lambda _cfg: object())
-    monkeypatch.setattr("dva.browser.post_list.open_profile_and_collect",
+    monkeypatch.setattr("vidnote.browser.profile.resolve_target", lambda t: "sec-test")
+    monkeypatch.setattr("vidnote.browser.session.open_session", lambda _cfg: object())
+    monkeypatch.setattr("vidnote.browser.post_list.open_profile_and_collect",
                         lambda *a, **k: (None, []))
 
     def fail_close(_ctx):
         raise RuntimeError("browser close failed")
 
-    monkeypatch.setattr("dva.browser.session.close_session", fail_close)
+    monkeypatch.setattr("vidnote.browser.session.close_session", fail_close)
     response = c.post("/api/bloggers", json={"target": "sec-test"})
     assert response.status_code == 200
     status = _wait_job(c, response.json()["job_id"])
     assert status["status"] == "error"
-    lock_type = __import__("dva.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock
-    assert not lock_type(cfg.paths.root / ".dva.lock").held()
+    lock_type = __import__("vidnote.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock
+    assert not lock_type(cfg.paths.root / ".vidnote.lock").held()
 
 
 def test_job_progress_buffer_is_bounded():
-    import dva.api as api
+    import vidnote.api as api
 
     api.JOBS.clear()
     job = api.Job("test")
@@ -213,7 +213,7 @@ def test_job_progress_buffer_is_bounded():
 
 
 def test_job_retention_prunes_only_finished_jobs(monkeypatch):
-    import dva.api as api
+    import vidnote.api as api
 
     api.JOBS.clear()
     monkeypatch.setattr(api, "_MAX_RETAINED_JOBS", 3)
@@ -232,7 +232,7 @@ def test_job_retention_prunes_only_finished_jobs(monkeypatch):
 
 def test_api_query_helpers_are_repo_backed_and_close_connections(client, monkeypatch):
     """查询端点只经 Repo，且每次请求关闭本次 SQLite 连接。"""
-    import dva.db.repo as repo_mod
+    import vidnote.db.repo as repo_mod
     original_open_repo = repo_mod.open_repo
     c, cfg, real_repo = client
 

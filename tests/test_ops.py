@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from dva.ops import (
+from vidnote.ops import (
     OpsPolicy,
     OpsService,
     ops_policy_from_environment,
@@ -50,19 +50,19 @@ def alerts(metrics: dict, policy: OpsPolicy | None = None) -> list[dict]:
 
 def test_policy_defaults_and_environment_parsing(monkeypatch) -> None:
     for name in (
-        "DVA_OPS_BACKLOG_WARN", "DVA_OPS_OLDEST_JOB_SECONDS", "DVA_OPS_EXPIRED_LEASE_WARN",
-        "DVA_OPS_PENDING_DELETIONS_WARN", "DVA_OPS_MEDIA_DELETE_LAG_SECONDS",
-        "DVA_OPS_AUTH_ATTACKS_WARN", "DVA_OPS_BUDGET_WARN_RATIO",
-        "DVA_ASR_COST_MICROUNITS_PER_MINUTE", "DVA_GLOBAL_BUDGET_MICROUNITS",
+        "VIDNOTE_OPS_BACKLOG_WARN", "VIDNOTE_OPS_OLDEST_JOB_SECONDS", "VIDNOTE_OPS_EXPIRED_LEASE_WARN",
+        "VIDNOTE_OPS_PENDING_DELETIONS_WARN", "VIDNOTE_OPS_MEDIA_DELETE_LAG_SECONDS",
+        "VIDNOTE_OPS_AUTH_ATTACKS_WARN", "VIDNOTE_OPS_BUDGET_WARN_RATIO",
+        "VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE", "VIDNOTE_GLOBAL_BUDGET_MICROUNITS",
     ):
         monkeypatch.delenv(name, raising=False)
     assert ops_policy_from_environment() == OpsPolicy()
 
-    monkeypatch.setenv("DVA_OPS_BACKLOG_WARN", "7")
-    monkeypatch.setenv("DVA_OPS_OLDEST_JOB_SECONDS", "120")
-    monkeypatch.setenv("DVA_OPS_BUDGET_WARN_RATIO", "0.5")
-    monkeypatch.setenv("DVA_ASR_COST_MICROUNITS_PER_MINUTE", "900")
-    monkeypatch.setenv("DVA_GLOBAL_BUDGET_MICROUNITS", "10000")
+    monkeypatch.setenv("VIDNOTE_OPS_BACKLOG_WARN", "7")
+    monkeypatch.setenv("VIDNOTE_OPS_OLDEST_JOB_SECONDS", "120")
+    monkeypatch.setenv("VIDNOTE_OPS_BUDGET_WARN_RATIO", "0.5")
+    monkeypatch.setenv("VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE", "900")
+    monkeypatch.setenv("VIDNOTE_GLOBAL_BUDGET_MICROUNITS", "10000")
     policy = ops_policy_from_environment()
     assert policy.backlog_warn == 7
     assert policy.oldest_job_age_warn_seconds == 120
@@ -70,8 +70,8 @@ def test_policy_defaults_and_environment_parsing(monkeypatch) -> None:
     assert policy.asr_cost_microunits_per_minute == 900
     assert policy.global_budget_microunits == 10000
 
-    monkeypatch.setenv("DVA_OPS_BACKLOG_WARN", "many")
-    with pytest.raises(ValueError, match="DVA_OPS_BACKLOG_WARN"):
+    monkeypatch.setenv("VIDNOTE_OPS_BACKLOG_WARN", "many")
+    with pytest.raises(ValueError, match="VIDNOTE_OPS_BACKLOG_WARN"):
         ops_policy_from_environment()
 
 
@@ -85,37 +85,37 @@ def test_policy_rejects_invalid_values() -> None:
 
 
 def test_asr_cost_defaults_follow_provider(monkeypatch) -> None:
-    for name in ("DVA_ASR_COST_MICROUNITS_PER_MINUTE", "DVA_ASR_PROVIDER"):
+    for name in ("VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE", "VIDNOTE_ASR_PROVIDER"):
         monkeypatch.delenv(name, raising=False)
     assert ops_policy_from_environment().asr_cost_microunits_per_minute == 0
 
-    monkeypatch.setenv("DVA_ASR_PROVIDER", "cloud")
+    monkeypatch.setenv("VIDNOTE_ASR_PROVIDER", "cloud")
     assert ops_policy_from_environment().asr_cost_microunits_per_minute == 13200
 
-    monkeypatch.setenv("DVA_ASR_COST_MICROUNITS_PER_MINUTE", "9000")
+    monkeypatch.setenv("VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE", "9000")
     assert ops_policy_from_environment().asr_cost_microunits_per_minute == 9000
 
 
 def test_ops_token_requires_configured_strong_value(monkeypatch) -> None:
-    monkeypatch.delenv("DVA_OPS_TOKEN", raising=False)
-    monkeypatch.delenv("DVA_OPS_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("VIDNOTE_OPS_TOKEN", raising=False)
+    monkeypatch.delenv("VIDNOTE_OPS_TOKEN_FILE", raising=False)
     assert ops_token_from_environment() == ""
-    monkeypatch.setenv("DVA_OPS_TOKEN", "short")
-    with pytest.raises(ValueError, match="DVA_OPS_TOKEN"):
+    monkeypatch.setenv("VIDNOTE_OPS_TOKEN", "short")
+    with pytest.raises(ValueError, match="VIDNOTE_OPS_TOKEN"):
         ops_token_from_environment()
-    monkeypatch.setenv("DVA_OPS_TOKEN", "ops-token-0123456789-abcdef")
+    monkeypatch.setenv("VIDNOTE_OPS_TOKEN", "ops-token-0123456789-abcdef")
     assert ops_token_from_environment() == "ops-token-0123456789-abcdef"
 
 
 def test_ops_token_supports_docker_secret_file(monkeypatch, tmp_path) -> None:
     secret = tmp_path / "ops_token"
     secret.write_text("file-token-0123456789-abcdef\n", encoding="utf-8")
-    monkeypatch.delenv("DVA_OPS_TOKEN", raising=False)
-    monkeypatch.setenv("DVA_OPS_TOKEN_FILE", str(secret))
+    monkeypatch.delenv("VIDNOTE_OPS_TOKEN", raising=False)
+    monkeypatch.setenv("VIDNOTE_OPS_TOKEN_FILE", str(secret))
     assert ops_token_from_environment() == "file-token-0123456789-abcdef"
 
-    monkeypatch.setenv("DVA_OPS_TOKEN", "also-configured-0123456789")
-    with pytest.raises(ValueError, match="DVA_OPS_TOKEN"):
+    monkeypatch.setenv("VIDNOTE_OPS_TOKEN", "also-configured-0123456789")
+    with pytest.raises(ValueError, match="VIDNOTE_OPS_TOKEN"):
         ops_token_from_environment()
 
 

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from dva.models import parse_detail, parse_post_page
+from vidnote.models import parse_detail, parse_post_page
 
 FIX = Path(__file__).parent / "fixtures"
 

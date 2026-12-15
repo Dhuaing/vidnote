@@ -13,8 +13,8 @@ from fastapi.testclient import TestClient
 import pytest
 import yaml
 
-from dva.config import load_config, read_secret, require_llm_key, resolve_database_url
-from dva import web, worker
+from vidnote.config import load_config, read_secret, require_llm_key, resolve_database_url
+from vidnote import web, worker
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECRET_SENTINEL = "sk-super-secret-sentinel-987654321"
@@ -27,52 +27,52 @@ def test_env_example_does_not_activate_unforwarded_asr_knobs() -> None:
     active = [
         line.strip()
         for line in example.splitlines()
-        if line.strip().startswith(("DVA_ASR_MODEL=", "DVA_ASR_COMPUTE_TYPE="))
+        if line.strip().startswith(("VIDNOTE_ASR_MODEL=", "VIDNOTE_ASR_COMPUTE_TYPE="))
     ]
     assert active == []
 
 
 def test_read_secret_and_require_llm_key_support_file_secrets(tmp_path, monkeypatch) -> None:
-    monkeypatch.delenv("DVA_LLM_KEY", raising=False)
-    monkeypatch.delenv("DVA_LLM_KEY_FILE", raising=False)
-    monkeypatch.delenv("DVA_LLM_KEY_LEARN", raising=False)
-    monkeypatch.delenv("DVA_LLM_KEY_LEARN_FILE", raising=False)
+    monkeypatch.delenv("VIDNOTE_LLM_KEY", raising=False)
+    monkeypatch.delenv("VIDNOTE_LLM_KEY_FILE", raising=False)
+    monkeypatch.delenv("VIDNOTE_LLM_KEY_LEARN", raising=False)
+    monkeypatch.delenv("VIDNOTE_LLM_KEY_LEARN_FILE", raising=False)
 
-    secret_file = tmp_path / "dva_llm_key.txt"
+    secret_file = tmp_path / "vidnote_llm_key.txt"
     secret_file.write_text(f"  {SECRET_SENTINEL}\n", encoding="utf-8")
-    monkeypatch.setenv("DVA_LLM_KEY_FILE", str(secret_file))
+    monkeypatch.setenv("VIDNOTE_LLM_KEY_FILE", str(secret_file))
 
-    assert read_secret("DVA_LLM_KEY") == SECRET_SENTINEL
-    assert require_llm_key("DVA_LLM_KEY") == SECRET_SENTINEL
-    assert require_llm_key("DVA_LLM_KEY_LEARN") == SECRET_SENTINEL
+    assert read_secret("VIDNOTE_LLM_KEY") == SECRET_SENTINEL
+    assert require_llm_key("VIDNOTE_LLM_KEY") == SECRET_SENTINEL
+    assert require_llm_key("VIDNOTE_LLM_KEY_LEARN") == SECRET_SENTINEL
 
     # Setting both env and _FILE is rejected without leaking secret or path
-    monkeypatch.setenv("DVA_LLM_KEY", "sk-conflict")
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", "sk-conflict")
     with pytest.raises(RuntimeError) as exc_info:
-        read_secret("DVA_LLM_KEY")
+        read_secret("VIDNOTE_LLM_KEY")
     assert SECRET_SENTINEL not in str(exc_info.value)
     assert "sk-conflict" not in str(exc_info.value)
     assert str(secret_file) not in str(exc_info.value)
 
     # Missing file never leaks filesystem path in error message
-    monkeypatch.delenv("DVA_LLM_KEY", raising=False)
+    monkeypatch.delenv("VIDNOTE_LLM_KEY", raising=False)
     missing = tmp_path / "missing_secret_dir" / "key.txt"
-    monkeypatch.setenv("DVA_LLM_KEY_FILE", str(missing))
+    monkeypatch.setenv("VIDNOTE_LLM_KEY_FILE", str(missing))
     with pytest.raises(RuntimeError) as missing_exc:
-        read_secret("DVA_LLM_KEY")
+        read_secret("VIDNOTE_LLM_KEY")
     assert str(missing) not in str(missing_exc.value)
 
 
 def test_resolve_database_url_handles_special_chars_and_file_secret(tmp_path, monkeypatch) -> None:
     for var in (
-        "DVA_DATABASE_URL",
-        "DVA_DATABASE_URL_FILE",
-        "DVA_POSTGRES_HOST",
-        "DVA_POSTGRES_PASSWORD",
-        "DVA_POSTGRES_PASSWORD_FILE",
-        "DVA_POSTGRES_USER",
-        "DVA_POSTGRES_DB",
-        "DVA_POSTGRES_PORT",
+        "VIDNOTE_DATABASE_URL",
+        "VIDNOTE_DATABASE_URL_FILE",
+        "VIDNOTE_POSTGRES_HOST",
+        "VIDNOTE_POSTGRES_PASSWORD",
+        "VIDNOTE_POSTGRES_PASSWORD_FILE",
+        "VIDNOTE_POSTGRES_USER",
+        "VIDNOTE_POSTGRES_DB",
+        "VIDNOTE_POSTGRES_PORT",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -81,19 +81,19 @@ def test_resolve_database_url_handles_special_chars_and_file_secret(tmp_path, mo
     pw_raw = "p@ss:w/rd?#%1_secret"
     pw_file = tmp_path / "pg_pw.txt"
     pw_file.write_text(pw_raw + "\n", encoding="utf-8")
-    monkeypatch.setenv("DVA_POSTGRES_HOST", "postgres")
-    monkeypatch.setenv("DVA_POSTGRES_PORT", "5432")
-    monkeypatch.setenv("DVA_POSTGRES_USER", "dva_user")
-    monkeypatch.setenv("DVA_POSTGRES_DB", "dva_db")
-    monkeypatch.setenv("DVA_POSTGRES_PASSWORD_FILE", str(pw_file))
+    monkeypatch.setenv("VIDNOTE_POSTGRES_HOST", "postgres")
+    monkeypatch.setenv("VIDNOTE_POSTGRES_PORT", "5432")
+    monkeypatch.setenv("VIDNOTE_POSTGRES_USER", "vidnote_user")
+    monkeypatch.setenv("VIDNOTE_POSTGRES_DB", "vidnote_db")
+    monkeypatch.setenv("VIDNOTE_POSTGRES_PASSWORD_FILE", str(pw_file))
 
     url = resolve_database_url()
     assert not isinstance(url, str)
     assert url.drivername == "postgresql+psycopg"
-    assert url.username == "dva_user"
+    assert url.username == "vidnote_user"
     assert url.password == pw_raw
     assert url.host == "postgres"
-    assert url.database == "dva_db"
+    assert url.database == "vidnote_db"
     assert pw_raw not in url.render_as_string(hide_password=True)
 
 
@@ -109,14 +109,14 @@ def test_load_config_forbids_secrets_in_toml_and_base_url(tmp_path, monkeypatch)
         assert SECRET_SENTINEL not in str(exc_info.value)
 
     cfg_path.write_text('[llm]\nmodel = "deepseek-flash"\n', encoding="utf-8")
-    monkeypatch.setenv("DVA_LLM_BASE_URL", f"https://user:{SECRET_SENTINEL}@api.example.com/v1")
+    monkeypatch.setenv("VIDNOTE_LLM_BASE_URL", f"https://user:{SECRET_SENTINEL}@api.example.com/v1")
     with pytest.raises(ValueError, match="禁止包含用户名或密钥") as url_exc:
         load_config(tmp_path)
     assert SECRET_SENTINEL not in str(url_exc.value)
 
-    monkeypatch.setenv("DVA_LLM_BASE_URL", "https://api.siliconflow.cn/v1")
-    monkeypatch.setenv("DVA_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
-    monkeypatch.setenv("DVA_ASR_MODEL", "small")
+    monkeypatch.setenv("VIDNOTE_LLM_BASE_URL", "https://api.siliconflow.cn/v1")
+    monkeypatch.setenv("VIDNOTE_LLM_MODEL", "Qwen/Qwen2.5-7B-Instruct")
+    monkeypatch.setenv("VIDNOTE_ASR_MODEL", "small")
     cfg = load_config(tmp_path)
     assert cfg.llm_base_url == "https://api.siliconflow.cn/v1"
     assert cfg.llm_model == "Qwen/Qwen2.5-7B-Instruct"
@@ -152,7 +152,7 @@ def test_web_healthz_and_session_never_expose_secrets(tmp_path, monkeypatch) -> 
         def connect(self):
             yield _Conn()
 
-    monkeypatch.setenv("DVA_LLM_KEY", SECRET_SENTINEL)
+    monkeypatch.setenv("VIDNOTE_LLM_KEY", SECRET_SENTINEL)
     app = web.create_app(
         _Engine(),
         media_root=tmp_path,
@@ -225,8 +225,8 @@ def test_probe_health_bypasses_http_proxy_and_checks_host(monkeypatch) -> None:
 def test_worker_and_web_cli_errors_never_log_secret_values(tmp_path, monkeypatch, caplog) -> None:
     caplog.set_level(logging.INFO)
     bad_file = tmp_path / "secret_dir_name" / "llm.key"
-    monkeypatch.setenv("DVA_DATABASE_URL", f"postgresql+psycopg://dva:{SECRET_SENTINEL}@127.0.0.1:1/dva")
-    monkeypatch.setenv("DVA_DATABASE_URL_FILE", str(bad_file))
+    monkeypatch.setenv("VIDNOTE_DATABASE_URL", f"postgresql+psycopg://vidnote:{SECRET_SENTINEL}@127.0.0.1:1/vidnote")
+    monkeypatch.setenv("VIDNOTE_DATABASE_URL_FILE", str(bad_file))
 
     rc = worker.main(["--check"])
     assert rc == 2
@@ -258,17 +258,17 @@ def test_compose_dockerfile_and_ignore_security_contracts() -> None:
         env_keys = set((services[svc_name].get("environment") or {}).keys())
         overlay_env_keys = set((overlay["services"][svc_name].get("environment") or {}).keys())
         svc_secrets = set(overlay["services"][svc_name].get("secrets") or [])
-        assert "DVA_LLM_KEY" not in env_keys | overlay_env_keys
-        assert "DVA_LLM_KEY_FILE" not in env_keys | overlay_env_keys
-        assert "dva_llm_key" not in svc_secrets
+        assert "VIDNOTE_LLM_KEY" not in env_keys | overlay_env_keys
+        assert "VIDNOTE_LLM_KEY_FILE" not in env_keys | overlay_env_keys
+        assert "vidnote_llm_key" not in svc_secrets
 
     # Worker receives model key and drops Linux capabilities
-    assert "dva_llm_key" in set(overlay["services"]["worker"]["secrets"])
+    assert "vidnote_llm_key" in set(overlay["services"]["worker"]["secrets"])
 
     # Hosted worker fixes the local ASR model/compute inside the media child process.
     # Compose must not expose those two knobs; provider/cloud settings are honored.
     worker_env_keys = set((services["worker"].get("environment") or {}).keys())
-    assert not {"DVA_ASR_MODEL", "DVA_ASR_COMPUTE_TYPE"} & worker_env_keys
+    assert not {"VIDNOTE_ASR_MODEL", "VIDNOTE_ASR_COMPUTE_TYPE"} & worker_env_keys
     for svc_name in ("init", "web", "worker"):
         assert services[svc_name].get("cap_drop") == ["ALL"]
         assert "no-new-privileges:true" in services[svc_name].get("security_opt", [])
@@ -276,13 +276,13 @@ def test_compose_dockerfile_and_ignore_security_contracts() -> None:
     # Healthchecks and persistent volumes on stateful/runtime services
     for svc_name in ("postgres", "web", "worker"):
         assert "healthcheck" in services[svc_name]
-    assert {"dva_postgres_data", "dva_private_media", "dva_app_data", "dva_model_cache"} <= set(
+    assert {"vidnote_postgres_data", "vidnote_private_media", "vidnote_app_data", "vidnote_model_cache"} <= set(
         compose["volumes"]
     )
 
     # Non-root image without baked-in LLM keys
     assert "USER 10001:10001" in dockerfile
-    assert "DVA_LLM_KEY" not in dockerfile
+    assert "VIDNOTE_LLM_KEY" not in dockerfile
 
     # Ignore files protect .env and secrets/ from git commits and Docker build context
     assert {".env", ".env.*", "secrets", "data"} <= {line.strip() for line in dockerignore}

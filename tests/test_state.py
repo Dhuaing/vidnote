@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-import dva.pipeline.state as state
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.models import VideoMeta
+import vidnote.pipeline.state as state
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.models import VideoMeta
 
 FIX = Path(__file__).parent / "fixtures"
 AID = "7430010000000000002"  # aweme_detail.json 里的主角（含 zh 字幕）
@@ -44,7 +44,7 @@ def test_extract_one_idempotent(repo, cfg, tmp_path, monkeypatch):
         return caption
 
     monkeypatch.setattr(state, "get_detail", fake_detail)
-    monkeypatch.setattr("dva.extract.captions.fetch_caption_json", fake_fetch)
+    monkeypatch.setattr("vidnote.extract.captions.fetch_caption_json", fake_fetch)
 
     r1 = state.extract_one(AID, cfg, ("captions",), repo, ctx=None)
     assert r1 == "done"
@@ -71,7 +71,7 @@ def test_extract_one_no_caption_is_empty(repo, cfg, monkeypatch):
 
 
 def test_extract_one_no_detail_is_error(repo, cfg, monkeypatch):
-    from dva.browser.aweme_detail import SelfHealExhausted
+    from vidnote.browser.aweme_detail import SelfHealExhausted
 
     aid3 = "7770000000000000001"
     repo.upsert_videos([VideoMeta.from_raw({"aweme_id": aid3})])  # pending 以 videos 表为基准
@@ -86,7 +86,7 @@ def test_extract_one_no_detail_is_error(repo, cfg, monkeypatch):
 
 def test_extract_one_asr_fills_after_caption_empty(repo, cfg, monkeypatch):
     """caption empty → asr 段兜底产出（双通道衔接）。"""
-    from dva.models import Segment, Transcript
+    from vidnote.models import Segment, Transcript
 
     aid4 = "7770000000000000002"
     repo.upsert_videos([VideoMeta.from_raw(
@@ -95,7 +95,7 @@ def test_extract_one_asr_fills_after_caption_empty(repo, cfg, monkeypatch):
     monkeypatch.setattr(state, "get_detail", lambda ctx, aid, *a, **k: empty_detail)
     fake_t = Transcript(aweme_id=aid4, source="asr", full_text="转写结果",
                         segments=[Segment(start=0, end=1, text="转写结果")])
-    from dva.extract.media import Artifacts
+    from vidnote.extract.media import Artifacts
 
     monkeypatch.setattr(state, "_read_with_selfheal",
                         lambda *a, **k: Artifacts())            # wav 路径由 asr_transcribe mock 消化
@@ -116,7 +116,7 @@ def test_extract_one_asr_skips_when_caption_hit(repo, cfg, monkeypatch):
     detail = json.loads((FIX / "aweme_detail.json").read_text("utf-8"))["aweme_detail"]
     caption = json.loads((FIX / "caption.json").read_text("utf-8"))
     monkeypatch.setattr(state, "get_detail", lambda ctx, x, *a, **k: detail)
-    monkeypatch.setattr("dva.extract.captions.fetch_caption_json", lambda ctx, url: caption)
+    monkeypatch.setattr("vidnote.extract.captions.fetch_caption_json", lambda ctx, url: caption)
 
     def _boom(*a, **k):  # ASR 被调用即失败
         raise AssertionError("ASR 不应被调用")
@@ -131,8 +131,8 @@ def test_extract_one_asr_skips_when_caption_hit(repo, cfg, monkeypatch):
 
 def test_extract_one_ocr_persists_frames(repo, cfg, tmp_path, monkeypatch):
     """ocr 段：读帧 → ocr_run → set_ocr 落库（mock 读流与识别，零网络零模型）。"""
-    from dva.extract.media import Artifacts
-    from dva.models import OcrFrame, Segment, Transcript
+    from vidnote.extract.media import Artifacts
+    from vidnote.models import OcrFrame, Segment, Transcript
 
     aid5 = "7770000000000000003"
     repo.upsert_videos([VideoMeta.from_raw({"aweme_id": aid5, "duration": 98})])
@@ -163,7 +163,7 @@ def test_extract_one_unexpected_error_carries_step(repo, cfg, monkeypatch):
     历史 bug：run_extract 的 catch-all 一律记 Step.CAPTION——ASR/OCR 崩溃会
     把 caption 状态污染成 error（陈旧 error 记录的成因）。
     """
-    from dva.extract.media import Artifacts
+    from vidnote.extract.media import Artifacts
 
     aid9 = "7770000000000000009"
     repo.upsert_videos([VideoMeta.from_raw(
@@ -190,15 +190,15 @@ def test_extract_one_unexpected_error_carries_step(repo, cfg, monkeypatch):
 
 def test_run_extract_catchall_records_failing_step(repo, cfg, monkeypatch):
     """run_extract catch-all：ASR 阶段崩溃 error 记在 asr step（不再错记 caption）。"""
-    from dva.models import Step
+    from vidnote.models import Step
 
     repo.upsert_videos([VideoMeta.from_raw(
         {"aweme_id": AID, "desc": "x", "duration": 60}, sec_uid="sec-test")])
 
-    monkeypatch.setattr("dva.db.repo.open_repo", lambda p: (None, repo))
-    monkeypatch.setattr("dva.browser.session.open_session", lambda cfg: None)
-    monkeypatch.setattr("dva.browser.session.close_session", lambda ctx: None)
-    monkeypatch.setattr("dva.pipeline.lock.SingleInstanceLock",
+    monkeypatch.setattr("vidnote.db.repo.open_repo", lambda p: (None, repo))
+    monkeypatch.setattr("vidnote.browser.session.open_session", lambda cfg: None)
+    monkeypatch.setattr("vidnote.browser.session.close_session", lambda ctx: None)
+    monkeypatch.setattr("vidnote.pipeline.lock.SingleInstanceLock",
                         lambda p: type("L", (), {"acquire": lambda self: True,
                                                  "release": lambda self: None})())
 
@@ -220,32 +220,32 @@ def test_run_extract_releases_lock_when_session_initialization_fails(repo, cfg, 
     """浏览器初始化失败也必须释放已取得的单实例锁。"""
     repo.upsert_videos([VideoMeta.from_raw(
         {"aweme_id": AID, "desc": "x", "duration": 60}, sec_uid="sec-test")])
-    monkeypatch.setattr("dva.db.repo.open_repo", lambda p: (None, repo))
+    monkeypatch.setattr("vidnote.db.repo.open_repo", lambda p: (None, repo))
 
     def fail_open(_cfg):
         raise RuntimeError("browser startup failed")
 
-    monkeypatch.setattr("dva.browser.session.open_session", fail_open)
+    monkeypatch.setattr("vidnote.browser.session.open_session", fail_open)
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     with pytest.raises(RuntimeError, match="browser startup failed"):
         state.run_extract(cfg, "sec-test", steps=("asr",), console=silent)
-    assert not __import__("dva.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".dva.lock").held()
+    assert not __import__("vidnote.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".vidnote.lock").held()
 
 
 def test_run_extract_releases_lock_when_session_close_fails(repo, cfg, monkeypatch):
     """浏览器关闭异常也不能阻止 finally 释放锁。"""
     repo.upsert_videos([VideoMeta.from_raw(
         {"aweme_id": AID, "desc": "x", "duration": 60}, sec_uid="sec-test")])
-    monkeypatch.setattr("dva.db.repo.open_repo", lambda p: (None, repo))
-    monkeypatch.setattr("dva.browser.session.open_session", lambda _cfg: object())
+    monkeypatch.setattr("vidnote.db.repo.open_repo", lambda p: (None, repo))
+    monkeypatch.setattr("vidnote.browser.session.open_session", lambda _cfg: object())
 
     def fail_close(_ctx):
         raise RuntimeError("browser close failed")
 
-    monkeypatch.setattr("dva.browser.session.close_session", fail_close)
+    monkeypatch.setattr("vidnote.browser.session.close_session", fail_close)
     monkeypatch.setattr(state, "extract_one", lambda *a, **k: "done")
     monkeypatch.setattr(state.time, "sleep", lambda _s: None)
     silent = type("C", (), {"print": lambda self, *a, **k: None})()
     with pytest.raises(RuntimeError, match="browser close failed"):
         state.run_extract(cfg, "sec-test", steps=("asr",), console=silent)
-    assert not __import__("dva.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".dva.lock").held()
+    assert not __import__("vidnote.pipeline.lock", fromlist=["SingleInstanceLock"]).SingleInstanceLock(cfg.paths.root / ".vidnote.lock").held()

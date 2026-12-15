@@ -5,11 +5,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from dva.browser.aweme_detail import fresh_detail
-from dva.browser.session import close_session, open_session
-from dva.config import load_config
-from dva.extract.downloader import resolve_stream_urls
-from dva.extract.media import read_stream
+from vidnote.browser.aweme_detail import fresh_detail
+from vidnote.browser.session import close_session, open_session
+from vidnote.config import load_config
+from vidnote.extract.downloader import resolve_stream_urls
+from vidnote.extract.media import read_stream
 
 AID = "7700998050681448875"  # 98s 口播视频
 cfg = load_config()

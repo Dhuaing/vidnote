@@ -14,21 +14,21 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import inspect, select, update
 
-from dva.abuse import AbuseGuard, AbusePolicy, abuse_from_environment
-from dva.adapters.db import (
+from vidnote.abuse import AbuseGuard, AbusePolicy, abuse_from_environment
+from vidnote.adapters.db import (
     JobRepository,
     UserRepository,
     WorkspaceRepository,
     create_schema,
     make_postgres_engine,
 )
-from dva.adapters.db.core import analysis_jobs, job_admissions, media_objects, service_flags, usage_ledger
-from dva.auth import AuthService, AuthSettings
-from dva.auth import InvalidInvite
-from dva.quota import QuotaPolicy, QuotaService
-from dva.usage import UsageLedgerService, UsagePolicy
-from dva.web import create_app
-from dva.worker import PauseAwareStore
+from vidnote.adapters.db.core import analysis_jobs, job_admissions, media_objects, service_flags, usage_ledger
+from vidnote.auth import AuthService, AuthSettings
+from vidnote.auth import InvalidInvite
+from vidnote.quota import QuotaPolicy, QuotaService
+from vidnote.usage import UsageLedgerService, UsagePolicy
+from vidnote.web import create_app
+from vidnote.worker import PauseAwareStore
 
 ORIGIN = "http://127.0.0.1:8001"
 SECRET = "abuse-secret-key-0123456789-abcdefghij"
@@ -36,15 +36,15 @@ VIDEO = b"\x00\x00\x00\x18ftypisom" + b"x" * 40
 PASSWORD = "correct-horse-1"
 
 ABUSE_ENV = (
-    "DVA_MAX_ACTIVE_JOBS",
-    "DVA_DAILY_JOB_LIMIT",
-    "DVA_MONTHLY_JOB_LIMIT",
-    "DVA_DAILY_MEDIA_MINUTES",
-    "DVA_SUBMISSIONS_PAUSED",
-    "DVA_PAUSE_MESSAGE",
-    "DVA_QUOTA_ENABLED",
-    "DVA_QUOTA_MONTHLY_MINUTES",
-    "DVA_QUOTA_RESERVE_MINUTES",
+    "VIDNOTE_MAX_ACTIVE_JOBS",
+    "VIDNOTE_DAILY_JOB_LIMIT",
+    "VIDNOTE_MONTHLY_JOB_LIMIT",
+    "VIDNOTE_DAILY_MEDIA_MINUTES",
+    "VIDNOTE_SUBMISSIONS_PAUSED",
+    "VIDNOTE_PAUSE_MESSAGE",
+    "VIDNOTE_QUOTA_ENABLED",
+    "VIDNOTE_QUOTA_MONTHLY_MINUTES",
+    "VIDNOTE_QUOTA_RESERVE_MINUTES",
 )
 
 
@@ -52,18 +52,18 @@ ABUSE_ENV = (
 def spaces(tmp_path, monkeypatch):
     """Builder for isolated hosted spaces; every call creates a fresh schema."""
 
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run abuse control tests")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run abuse control tests")
     created: list[tuple[object, object, str]] = []
 
     def build(**env):
         for key in ABUSE_ENV:
             monkeypatch.delenv(key, raising=False)
         for key, value in {
-            "DVA_QUOTA_ENABLED": "1",
-            "DVA_QUOTA_MONTHLY_MINUTES": "120",
-            "DVA_QUOTA_RESERVE_MINUTES": "1",
+            "VIDNOTE_QUOTA_ENABLED": "1",
+            "VIDNOTE_QUOTA_MONTHLY_MINUTES": "120",
+            "VIDNOTE_QUOTA_RESERVE_MINUTES": "1",
             **env,
         }.items():
             monkeypatch.setenv(key, str(value))
@@ -193,7 +193,7 @@ def test_pause_flag_is_shared_between_processes_and_env_overrides_it(spaces):
             select(service_flags.c.value).where(service_flags.c.key == "submissions_paused")
         ).scalar_one() is True
 
-    ignored = spaces(DVA_SUBMISSIONS_PAUSED="1")
+    ignored = spaces(VIDNOTE_SUBMISSIONS_PAUSED="1")
     # Env emergency override stays effective even after the database flag is cleared.
     ignored["guard"].set_paused(False, actor="ops")
     assert ignored["guard"].paused() is True
@@ -203,7 +203,7 @@ def test_pause_flag_is_shared_between_processes_and_env_overrides_it(spaces):
 
 # ----------------------------------------------------------- concurrency slots
 def test_active_job_limit_is_configurable_and_cancel_frees_a_slot(spaces):
-    space = spaces(DVA_MAX_ACTIVE_JOBS="2")
+    space = spaces(VIDNOTE_MAX_ACTIVE_JOBS="2")
     client = space["client"]
 
     first = upload(space)
@@ -229,7 +229,7 @@ def test_default_slot_limit_is_one(spaces):
 
 # ------------------------------------------------------------ daily/monthly caps
 def test_daily_job_cap_reports_reset_time(spaces):
-    space = spaces(DVA_DAILY_JOB_LIMIT="1", DVA_MAX_ACTIVE_JOBS="2")
+    space = spaces(VIDNOTE_DAILY_JOB_LIMIT="1", VIDNOTE_MAX_ACTIVE_JOBS="2")
     assert upload(space).status_code == 202
 
     blocked = upload(space)
@@ -246,7 +246,7 @@ def test_daily_job_cap_reports_reset_time(spaces):
 
 
 def test_monthly_job_cap(spaces):
-    space = spaces(DVA_MONTHLY_JOB_LIMIT="1", DVA_MAX_ACTIVE_JOBS="2")
+    space = spaces(VIDNOTE_MONTHLY_JOB_LIMIT="1", VIDNOTE_MAX_ACTIVE_JOBS="2")
     assert upload(space).status_code == 202
     blocked = upload(space)
     assert blocked.status_code == 429
@@ -256,7 +256,7 @@ def test_monthly_job_cap(spaces):
 
 
 def test_daily_media_minutes_cap(spaces):
-    space = spaces(DVA_DAILY_MEDIA_MINUTES="1", DVA_MAX_ACTIVE_JOBS="2")
+    space = spaces(VIDNOTE_DAILY_MEDIA_MINUTES="1", VIDNOTE_MAX_ACTIVE_JOBS="2")
     assert upload(space).status_code == 202  # reserves 60s against a 60s daily cap
 
     blocked = upload(space)
@@ -274,7 +274,7 @@ def test_daily_media_minutes_cap(spaces):
 
 def test_monthly_quota_rejection_carries_details(spaces):
     # One slot: a 1-minute month only fits a single 1-minute reservation.
-    space = spaces(DVA_QUOTA_MONTHLY_MINUTES="1", DVA_QUOTA_RESERVE_MINUTES="1")
+    space = spaces(VIDNOTE_QUOTA_MONTHLY_MINUTES="1", VIDNOTE_QUOTA_RESERVE_MINUTES="1")
     assert upload(space).status_code == 202
     blocked = upload(space)
     assert blocked.status_code == 429
@@ -314,7 +314,7 @@ def test_invite_uses_are_visible_and_bounded(spaces):
 
 # --------------------------------------------------------- usage / schema view
 def test_usage_and_session_expose_limits_and_state(spaces):
-    space = spaces(DVA_MAX_ACTIVE_JOBS="2", DVA_DAILY_JOB_LIMIT="3", DVA_DAILY_MEDIA_MINUTES="10")
+    space = spaces(VIDNOTE_MAX_ACTIVE_JOBS="2", VIDNOTE_DAILY_JOB_LIMIT="3", VIDNOTE_DAILY_MEDIA_MINUTES="10")
     usage = space["client"].get("/api/usage").json()
     assert usage["submissions_paused"] is False
     assert usage["active_jobs"] == {"limit": 2, "active": 0}
@@ -369,8 +369,8 @@ def test_pause_does_not_release_existing_reservations(spaces):
 # ------------------------------------- deletion must never refund caps/budget
 def test_deleting_a_settled_job_does_not_refund_quota(spaces):
     space = spaces(
-        DVA_QUOTA_MONTHLY_MINUTES="1",
-        DVA_QUOTA_RESERVE_MINUTES="1",
+        VIDNOTE_QUOTA_MONTHLY_MINUTES="1",
+        VIDNOTE_QUOTA_RESERVE_MINUTES="1",
     )
     client = space["client"]
     job_id = upload(space).json()["id"]
@@ -395,7 +395,7 @@ def test_deleting_a_settled_job_does_not_refund_quota(spaces):
 
 
 def test_deleting_a_job_does_not_reset_daily_job_limit(spaces):
-    space = spaces(DVA_DAILY_JOB_LIMIT="1", DVA_MAX_ACTIVE_JOBS="2")
+    space = spaces(VIDNOTE_DAILY_JOB_LIMIT="1", VIDNOTE_MAX_ACTIVE_JOBS="2")
     client = space["client"]
     job_id = upload(space).json()["id"]
     assert client.delete(f"/api/jobs/{job_id}", headers=headers(client)).status_code == 204
@@ -411,7 +411,7 @@ def test_deleting_a_job_does_not_reset_daily_job_limit(spaces):
 
 
 def test_deleting_a_job_does_not_reset_site_budget(spaces):
-    space = spaces(DVA_GLOBAL_BUDGET_MICROUNITS="1000", DVA_MAX_ACTIVE_JOBS="2")
+    space = spaces(VIDNOTE_GLOBAL_BUDGET_MICROUNITS="1000", VIDNOTE_MAX_ACTIVE_JOBS="2")
     client = space["client"]
     job_id = upload(space).json()["id"]
     UsageLedgerService(
@@ -435,10 +435,10 @@ def test_deleting_a_job_does_not_reset_site_budget(spaces):
 # ------------------------------------------ daily media cap vs monthly reserve
 def test_daily_media_cap_is_clamped_against_default_reserve(spaces):
     space = spaces(
-        DVA_DAILY_MEDIA_MINUTES="60",
-        DVA_QUOTA_MONTHLY_MINUTES="600",
-        DVA_QUOTA_RESERVE_MINUTES="120",
-        DVA_MAX_ACTIVE_JOBS="2",
+        VIDNOTE_DAILY_MEDIA_MINUTES="60",
+        VIDNOTE_QUOTA_MONTHLY_MINUTES="600",
+        VIDNOTE_QUOTA_RESERVE_MINUTES="120",
+        VIDNOTE_MAX_ACTIVE_JOBS="2",
     )
     # Previously 0 + 120min reserve > 60min daily cap rejected every upload.
     assert upload(space).status_code == 202
@@ -448,17 +448,17 @@ def test_daily_media_cap_is_clamped_against_default_reserve(spaces):
 
 
 def test_incoherent_slot_quota_configuration_fails_startup(spaces):
-    with pytest.raises(ValueError, match="DVA_QUOTA_MONTHLY_MINUTES"):
+    with pytest.raises(ValueError, match="VIDNOTE_QUOTA_MONTHLY_MINUTES"):
         spaces(
-            DVA_MAX_ACTIVE_JOBS="2",
-            DVA_QUOTA_RESERVE_MINUTES="120",
-            DVA_QUOTA_MONTHLY_MINUTES="120",
+            VIDNOTE_MAX_ACTIVE_JOBS="2",
+            VIDNOTE_QUOTA_RESERVE_MINUTES="120",
+            VIDNOTE_QUOTA_MONTHLY_MINUTES="120",
         )
 
 
 # ------------------------------------- hosted cleanup must sweep all tenants
 def test_hosted_cleanup_sweeps_non_bootstrap_workspaces(spaces):
-    space = spaces(DVA_MAX_ACTIVE_JOBS="2")
+    space = spaces(VIDNOTE_MAX_ACTIVE_JOBS="2")
     client = space["client"]
     job_id = upload(space).json()["id"]
     lease = datetime.now(timezone.utc) + timedelta(seconds=60)
@@ -485,33 +485,33 @@ def test_hosted_cleanup_sweeps_non_bootstrap_workspaces(spaces):
 def test_cli_controls_pause_status_and_invite_quota(spaces, monkeypatch, capsys):
     from sqlalchemy.engine import make_url
 
-    from dva.web import main as web_main
+    from vidnote.web import main as web_main
 
     space = spaces()
-    base = make_url(os.environ["DVA_TEST_PG_URL"])
+    base = make_url(os.environ["VIDNOTE_TEST_PG_URL"])
     url = base.set(query={**base.query, "options": f"-csearch_path={space['schema']}"})
-    monkeypatch.setenv("DVA_DATABASE_URL", url.render_as_string(hide_password=False))
-    monkeypatch.setenv("DVA_HOSTED_ACCOUNTS", "1")
-    monkeypatch.setenv("DVA_SECRET_KEY", SECRET)
+    monkeypatch.setenv("VIDNOTE_DATABASE_URL", url.render_as_string(hide_password=False))
+    monkeypatch.setenv("VIDNOTE_HOSTED_ACCOUNTS", "1")
+    monkeypatch.setenv("VIDNOTE_SECRET_KEY", SECRET)
 
     assert web_main(["--pause"]) == 0
-    assert "DVA_SUBMISSIONS_PAUSED=1" in capsys.readouterr().out
+    assert "VIDNOTE_SUBMISSIONS_PAUSED=1" in capsys.readouterr().out
     assert space["guard"].paused() is True
 
     assert web_main(["--status"]) == 0
     status = capsys.readouterr().out
-    assert "DVA_SUBMISSIONS_PAUSED=1" in status
-    assert "DVA_MAX_ACTIVE_JOBS=1" in status
-    assert "DVA_DAILY_MEDIA_MINUTES=0" in status
+    assert "VIDNOTE_SUBMISSIONS_PAUSED=1" in status
+    assert "VIDNOTE_MAX_ACTIVE_JOBS=1" in status
+    assert "VIDNOTE_DAILY_MEDIA_MINUTES=0" in status
 
     assert web_main(["--resume"]) == 0
-    assert "DVA_SUBMISSIONS_PAUSED=0" in capsys.readouterr().out
+    assert "VIDNOTE_SUBMISSIONS_PAUSED=0" in capsys.readouterr().out
     assert space["guard"].paused() is False
 
     assert web_main(["--create-invite", "batch", "--invite-uses", "2"]) == 0
     created = capsys.readouterr().out
-    assert "DVA_INVITE_USES=2" in created
-    code = created.split("DVA_INVITE_CODE=")[1].splitlines()[0].strip()
+    assert "VIDNOTE_INVITE_USES=2" in created
+    code = created.split("VIDNOTE_INVITE_CODE=")[1].splitlines()[0].strip()
     service = space["service"]
     for index in range(2):
         service.register(

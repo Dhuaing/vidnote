@@ -1,7 +1,7 @@
 """Check real and explicitly simulated frontend flows; no paid model calls.
 
-Set DVA_TEST_PG_URL to a disposable PostgreSQL database. Local Chrome required.
-Screenshots default to data/browser_checks; DVA_BROWSER_ARTIFACT_DIR overrides it.
+Set VIDNOTE_TEST_PG_URL to a disposable PostgreSQL database. Local Chrome required.
+Screenshots default to data/browser_checks; VIDNOTE_BROWSER_ARTIFACT_DIR overrides it.
 """
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -18,13 +18,13 @@ import uvicorn
 from playwright.sync_api import expect, sync_playwright
 from sqlalchemy import text
 
-from dva.adapters.db import JobRepository, make_postgres_engine
-from dva.adapters.db.job_artifacts import UploadArtifacts
-from dva.application.jobs import JobWorker
-from dva.application.uploads import UploadPipeline
-from dva.config import load_config
-from dva.extract.media import find_ffmpeg
-from dva.web import create_app, initialize
+from vidnote.adapters.db import JobRepository, make_postgres_engine
+from vidnote.adapters.db.job_artifacts import UploadArtifacts
+from vidnote.application.jobs import JobWorker
+from vidnote.application.uploads import UploadPipeline
+from vidnote.config import load_config
+from vidnote.extract.media import find_ffmpeg
+from vidnote.web import create_app, initialize
 
 
 def check_browser(browser, origin, video, stop, worker_thread, output):
@@ -142,8 +142,8 @@ def check_browser(browser, origin, video, stop, worker_thread, output):
     demo.get_by_label('密码', exact=True).fill('new-demo-password')
     demo.get_by_label('确认密码', exact=True).fill('new-demo-password')
     demo.get_by_role('button', name='创建账户', exact=True).click()
-    expect(demo.locator('.field-error')).to_contain_text('DVA-DEMO')
-    demo.get_by_label('邀请码', exact=True).fill('DVA-DEMO')
+    expect(demo.locator('.field-error')).to_contain_text('VIDNOTE-DEMO')
+    demo.get_by_label('邀请码', exact=True).fill('VIDNOTE-DEMO')
     demo.get_by_role('button', name='创建账户', exact=True).click()
     expect(demo.get_by_role('heading', name='验证你的邮箱', exact=True)).to_be_visible()
     demo.get_by_role('button', name='确认验证', exact=True).click()
@@ -174,7 +174,7 @@ def check_browser(browser, origin, video, stop, worker_thread, output):
     dialog=demo.get_by_role('dialog'); expect(dialog.get_by_role('button', name='确认删除账户')).to_be_disabled()
     dialog.get_by_role('textbox').fill('learner@example.com'); dialog.get_by_role('button', name='确认删除账户').click()
     expect(demo.get_by_role('heading', name='欢迎回来', exact=True)).to_be_visible()
-    assert demo.evaluate("Object.keys(localStorage).every(key => key.startsWith('dva.ui.'))")
+    assert demo.evaluate("Object.keys(localStorage).every(key => key.startsWith('vidnote.ui.'))")
     assert not demo_calls, demo_calls
     assert not errors, errors
     demo.close()
@@ -195,14 +195,14 @@ def check_browser(browser, origin, video, stop, worker_thread, output):
 
 
 def main():
-    url=os.environ['DVA_TEST_PG_URL'];schema='browser_'+uuid4().hex
-    output=Path(os.environ.get('DVA_BROWSER_ARTIFACT_DIR','data/browser_checks')).resolve();output.mkdir(parents=True,exist_ok=True)
+    url=os.environ['VIDNOTE_TEST_PG_URL'];schema='browser_'+uuid4().hex
+    output=Path(os.environ.get('VIDNOTE_BROWSER_ARTIFACT_DIR','data/browser_checks')).resolve();output.mkdir(parents=True,exist_ok=True)
     admin=make_postgres_engine(url,hide_parameters=True)
     with admin.begin() as conn:conn.execute(text(f'CREATE SCHEMA "{schema}"'))
     engine=make_postgres_engine(url,hide_parameters=True,connect_args={'options':f'-csearch_path={schema}'})
     stop=threading.Event();server=server_thread=worker_thread=None
     try:
-        with TemporaryDirectory(prefix='dva-browser-') as folder:
+        with TemporaryDirectory(prefix='vidnote-browser-') as folder:
             try:
                 root,media=Path(folder),Path(folder)/'private';workspace=initialize(engine)
                 with socket.socket() as sock:sock.bind(('127.0.0.1',0));port=sock.getsockname()[1]

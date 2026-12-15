@@ -14,15 +14,15 @@ import pytest
 from sqlalchemy import text
 import yaml
 
-from dva.adapters.db import (
+from vidnote.adapters.db import (
     UserRepository,
     WorkspaceRepository,
     create_schema,
     make_postgres_engine,
 )
-from dva.auth import AuthService, AuthSettings
-from dva.ops import ops_tokens_from_environment
-from dva import web
+from vidnote.auth import AuthService, AuthSettings
+from vidnote.ops import ops_tokens_from_environment
+from vidnote import web
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SECRET_V1 = "hosted-secret-v1-0123456789-abcdefghijkl"
@@ -67,16 +67,16 @@ def test_auth_settings_previous_secret_key_validation() -> None:
     same = AuthSettings(secret_key=SECRET_V2, previous_secret_key=SECRET_V2)
     assert same.csrf_keys() == (SECRET_V2,)
 
-    with pytest.raises(ValueError, match="DVA_SECRET_KEY_PREVIOUS"):
+    with pytest.raises(ValueError, match="VIDNOTE_SECRET_KEY_PREVIOUS"):
         AuthSettings(secret_key=SECRET_V2, previous_secret_key="too-short")
 
 
 def test_ops_tokens_support_file_secret_and_dual_rotation(tmp_path, monkeypatch) -> None:
     for var in (
-        "DVA_OPS_TOKEN",
-        "DVA_OPS_TOKEN_FILE",
-        "DVA_OPS_TOKEN_PREVIOUS",
-        "DVA_OPS_TOKEN_PREVIOUS_FILE",
+        "VIDNOTE_OPS_TOKEN",
+        "VIDNOTE_OPS_TOKEN_FILE",
+        "VIDNOTE_OPS_TOKEN_PREVIOUS",
+        "VIDNOTE_OPS_TOKEN_PREVIOUS_FILE",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -88,17 +88,17 @@ def test_ops_tokens_support_file_secret_and_dual_rotation(tmp_path, monkeypatch)
     f_prev.write_text(OPS_V1 + "\n", encoding="utf-8")
 
     # Previous without active must fail fast
-    monkeypatch.setenv("DVA_OPS_TOKEN_PREVIOUS_FILE", str(f_prev))
-    with pytest.raises(ValueError, match="DVA_OPS_TOKEN_PREVIOUS"):
+    monkeypatch.setenv("VIDNOTE_OPS_TOKEN_PREVIOUS_FILE", str(f_prev))
+    with pytest.raises(ValueError, match="VIDNOTE_OPS_TOKEN_PREVIOUS"):
         ops_tokens_from_environment()
 
     # Active + previous both loaded from Docker secret files
-    monkeypatch.setenv("DVA_OPS_TOKEN_FILE", str(f_active))
+    monkeypatch.setenv("VIDNOTE_OPS_TOKEN_FILE", str(f_active))
     assert ops_tokens_from_environment() == (OPS_V2, OPS_V1)
 
     # Short previous fails fast
     f_prev.write_text("short\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="DVA_OPS_TOKEN_PREVIOUS"):
+    with pytest.raises(ValueError, match="VIDNOTE_OPS_TOKEN_PREVIOUS"):
         ops_tokens_from_environment()
 
 
@@ -112,42 +112,42 @@ def test_hosted_origin_accepts_public_https_and_rejects_public_http(tmp_path) ->
     # Self-hosted remains strictly loopback-only
     with pytest.raises(ValueError, match="loopback"):
         web.create_app(engine, media_root=tmp_path, workspace_id=ws_id,
-                       origin="https://dva.example.com", cleanup_interval=0)
+                       origin="https://vidnote.example.com", cleanup_interval=0)
 
     # Public non-loopback Hosted origin must refuse dev_tokens=True (prevents account takeover)
     with pytest.raises(ValueError, match="dev_tokens"):
         web.create_app(engine, media_root=tmp_path, workspace_id=ws_id,
-                       origin="https://dva.example.com", cleanup_interval=0,
+                       origin="https://vidnote.example.com", cleanup_interval=0,
                        hosted_auth=hosted_dev)
 
     # Hosted rejects plain http on public domain, invalid ports, and embedded credentials/paths
     for bad in (
-        "http://dva.example.com",
-        "https://user:pass@dva.example.com",
-        "https://dva.example.com/subpath",
-        "https://dva.example.com?x=1",
+        "http://vidnote.example.com",
+        "https://user:pass@vidnote.example.com",
+        "https://vidnote.example.com/subpath",
+        "https://vidnote.example.com?x=1",
     ):
         with pytest.raises(ValueError, match="hosted origin"):
             web.create_app(engine, media_root=tmp_path, workspace_id=ws_id,
                            origin=bad, cleanup_interval=0, hosted_auth=hosted)
     with pytest.raises(ValueError, match="port"):
         web.create_app(engine, media_root=tmp_path, workspace_id=ws_id,
-                       origin="https://dva.example.com:notaport", cleanup_interval=0,
+                       origin="https://vidnote.example.com:notaport", cleanup_interval=0,
                        hosted_auth=hosted)
 
-    # Hosted normalizes uppercase domain in DVA_ORIGIN, enforces Host/Origin, and emits HSTS
+    # Hosted normalizes uppercase domain in VIDNOTE_ORIGIN, enforces Host/Origin, and emits HSTS
     app = web.create_app(engine, media_root=tmp_path, workspace_id=ws_id,
-                         origin="https://DVA.Example.com", cleanup_interval=0,
+                         origin="https://VidNote.Example.com", cleanup_interval=0,
                          hosted_auth=hosted)
-    with TestClient(app, base_url="https://dva.example.com") as client:
+    with TestClient(app, base_url="https://vidnote.example.com") as client:
         ok = client.get("/healthz")
         assert ok.status_code == 200
         assert "max-age=" in ok.headers.get("strict-transport-security", "")
         assert client.get("/healthz", headers={"Host": "evil.invalid"}).status_code == 421
-        # Lowercase browser Origin matches normalized uppercase DVA_ORIGIN on state-changing requests
+        # Lowercase browser Origin matches normalized uppercase VIDNOTE_ORIGIN on state-changing requests
         sess_post = client.post(
             "/api/auth/logout",
-            headers={"Origin": "https://dva.example.com"},
+            headers={"Origin": "https://vidnote.example.com"},
         )
         # Reaches session check (401) instead of failing Origin validation (403)
         assert sess_post.status_code == 401
@@ -174,22 +174,22 @@ def test_probe_health_allows_hosted_public_https_origin(monkeypatch) -> None:
     try:
         monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
         # Default self-hosted still rejects public origin
-        assert web.probe_health(port=port, origin="https://dva.example.com") == 1
+        assert web.probe_health(port=port, origin="https://vidnote.example.com") == 1
         # Hosted mode probes local /healthz with the configured public Host header (lowercased)
         assert web.probe_health(
-            port=port, origin="https://DVA.Example.com", allow_public_https=True
+            port=port, origin="https://VidNote.Example.com", allow_public_https=True
         ) == 0
-        assert seen_hosts[-1] == "dva.example.com"
-        # web.main(--healthcheck) wires DVA_HOSTED_ACCOUNTS=1 -> allow_public_https=True
-        monkeypatch.setenv("DVA_ORIGIN", "https://DVA.Example.com")
-        monkeypatch.delenv("DVA_HOSTED_ACCOUNTS", raising=False)
+        assert seen_hosts[-1] == "vidnote.example.com"
+        # web.main(--healthcheck) wires VIDNOTE_HOSTED_ACCOUNTS=1 -> allow_public_https=True
+        monkeypatch.setenv("VIDNOTE_ORIGIN", "https://VidNote.Example.com")
+        monkeypatch.delenv("VIDNOTE_HOSTED_ACCOUNTS", raising=False)
         assert web.main(["--healthcheck", "--port", str(port)]) == 1
-        monkeypatch.setenv("DVA_HOSTED_ACCOUNTS", "1")
+        monkeypatch.setenv("VIDNOTE_HOSTED_ACCOUNTS", "1")
         assert web.main(["--healthcheck", "--port", str(port)]) == 0
-        assert seen_hosts[-1] == "dva.example.com"
+        assert seen_hosts[-1] == "vidnote.example.com"
         # Plain http on public host is still rejected
         assert web.probe_health(
-            port=port, origin="http://dva.example.com", allow_public_https=True
+            port=port, origin="http://vidnote.example.com", allow_public_https=True
         ) == 1
     finally:
         server.shutdown()
@@ -202,23 +202,23 @@ def test_hosted_compose_overlay_security_and_source_upload_only_gate(tmp_path) -
     worker_svc = hosted_yaml["services"]["worker"]
 
     web_env = web_svc["environment"]
-    assert web_env["DVA_HOSTED_ACCOUNTS"] == "1"
-    assert web_env["DVA_QUOTA_ENABLED"] == "1"
-    assert str(web_env["DVA_AUTH_DEV_TOKENS"]).endswith(":-0}")
-    assert "DVA_WEB_PORT" in str(web_env["DVA_ORIGIN"])
-    assert web_env["DVA_SECRET_KEY"] == ""
-    assert web_env["DVA_SECRET_KEY_FILE"] == "/run/secrets/dva_secret_key"
-    assert web_env["DVA_OPS_TOKEN"] == ""
-    assert web_env["DVA_OPS_TOKEN_FILE"] == "/run/secrets/dva_ops_token"
-    assert {"dva_secret_key", "dva_ops_token"} <= set(web_svc["secrets"])
-    assert "dva_llm_key" not in set(web_svc["secrets"])
+    assert web_env["VIDNOTE_HOSTED_ACCOUNTS"] == "1"
+    assert web_env["VIDNOTE_QUOTA_ENABLED"] == "1"
+    assert str(web_env["VIDNOTE_AUTH_DEV_TOKENS"]).endswith(":-0}")
+    assert "VIDNOTE_WEB_PORT" in str(web_env["VIDNOTE_ORIGIN"])
+    assert web_env["VIDNOTE_SECRET_KEY"] == ""
+    assert web_env["VIDNOTE_SECRET_KEY_FILE"] == "/run/secrets/vidnote_secret_key"
+    assert web_env["VIDNOTE_OPS_TOKEN"] == ""
+    assert web_env["VIDNOTE_OPS_TOKEN_FILE"] == "/run/secrets/vidnote_ops_token"
+    assert {"vidnote_secret_key", "vidnote_ops_token"} <= set(web_svc["secrets"])
+    assert "vidnote_llm_key" not in set(web_svc["secrets"])
 
     # Worker never receives session signing or ops secrets
-    assert "DVA_SECRET_KEY" not in worker_svc["environment"]
-    assert "DVA_SECRET_KEY_FILE" not in worker_svc["environment"]
-    assert "DVA_OPS_TOKEN" not in worker_svc["environment"]
-    assert "DVA_OPS_TOKEN_FILE" not in worker_svc["environment"]
-    assert "DVA_ASR_COST_MICROUNITS_PER_MINUTE" in worker_svc["environment"]
+    assert "VIDNOTE_SECRET_KEY" not in worker_svc["environment"]
+    assert "VIDNOTE_SECRET_KEY_FILE" not in worker_svc["environment"]
+    assert "VIDNOTE_OPS_TOKEN" not in worker_svc["environment"]
+    assert "VIDNOTE_OPS_TOKEN_FILE" not in worker_svc["environment"]
+    assert "VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE" in worker_svc["environment"]
     assert "secrets" not in worker_svc
 
     # Source connector gate: Hosted app exposes upload track only, no link/crawler routes
@@ -237,9 +237,9 @@ def test_hosted_compose_overlay_security_and_source_upload_only_gate(tmp_path) -
 
 
 def test_pg_zero_downtime_secret_and_ops_token_rotation(tmp_path, monkeypatch) -> None:
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run G4 rotation test")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run G4 rotation test")
 
     schema = "g4_rot_" + uuid4().hex
     admin = make_postgres_engine(url)
@@ -254,13 +254,13 @@ def test_pg_zero_downtime_secret_and_ops_token_rotation(tmp_path, monkeypatch) -
         ws = WorkspaceRepository(engine).create(owner_user_id=owner["id"], name="boot")
 
         for k in (
-            "DVA_QUOTA_ENABLED", "DVA_OPS_TOKEN", "DVA_OPS_TOKEN_FILE",
-            "DVA_OPS_TOKEN_PREVIOUS", "DVA_OPS_TOKEN_PREVIOUS_FILE",
+            "VIDNOTE_QUOTA_ENABLED", "VIDNOTE_OPS_TOKEN", "VIDNOTE_OPS_TOKEN_FILE",
+            "VIDNOTE_OPS_TOKEN_PREVIOUS", "VIDNOTE_OPS_TOKEN_PREVIOUS_FILE",
         ):
             monkeypatch.delenv(k, raising=False)
 
         # Phase 1: Active V1 / OPS_V1
-        monkeypatch.setenv("DVA_OPS_TOKEN", OPS_V1)
+        monkeypatch.setenv("VIDNOTE_OPS_TOKEN", OPS_V1)
         auth_v1 = AuthService(engine, AuthSettings(secret_key=SECRET_V1, dev_tokens=True))
         app_v1 = web.create_app(
             engine, workspace_id=ws["id"], media_root=tmp_path / "m",
@@ -273,13 +273,13 @@ def test_pg_zero_downtime_secret_and_ops_token_rotation(tmp_path, monkeypatch) -
         login = c1.post("/api/auth/login", json={"email": email, "password": PASSWORD},
                         headers={"Origin": "http://127.0.0.1:8001"})
         assert login.status_code == 200
-        cookie_val = login.cookies.get("dva_session")
+        cookie_val = login.cookies.get("vidnote_session")
         csrf_v1 = login.json()["csrf_token"]
         assert c1.get("/api/ops/status", headers={"X-Ops-Token": OPS_V1}).status_code == 200
 
         # Phase 2: Overlap window (active=V2, previous=V1)
-        monkeypatch.setenv("DVA_OPS_TOKEN", OPS_V2)
-        monkeypatch.setenv("DVA_OPS_TOKEN_PREVIOUS", OPS_V1)
+        monkeypatch.setenv("VIDNOTE_OPS_TOKEN", OPS_V2)
+        monkeypatch.setenv("VIDNOTE_OPS_TOKEN_PREVIOUS", OPS_V1)
         auth_overlap = AuthService(
             engine, AuthSettings(secret_key=SECRET_V2, previous_secret_key=SECRET_V1, dev_tokens=True)
         )
@@ -288,7 +288,7 @@ def test_pg_zero_downtime_secret_and_ops_token_rotation(tmp_path, monkeypatch) -
             cleanup_interval=0, hosted_auth=auth_overlap,
         )
         c2 = TestClient(app_overlap, base_url="http://127.0.0.1:8001")
-        c2.cookies.set("dva_session", cookie_val)
+        c2.cookies.set("vidnote_session", cookie_val)
 
         # Old CSRF V1 still works during overlap (zero-downtime for open tabs)
         up1 = c2.post(
@@ -311,14 +311,14 @@ def test_pg_zero_downtime_secret_and_ops_token_rotation(tmp_path, monkeypatch) -
         assert c2.get("/api/ops/status", headers={"X-Ops-Token": OPS_V2}).status_code == 200
 
         # Phase 3: Finalize rotation (drop previous V1 / OPS_V1)
-        monkeypatch.delenv("DVA_OPS_TOKEN_PREVIOUS", raising=False)
+        monkeypatch.delenv("VIDNOTE_OPS_TOKEN_PREVIOUS", raising=False)
         auth_v2 = AuthService(engine, AuthSettings(secret_key=SECRET_V2, dev_tokens=True))
         app_v2 = web.create_app(
             engine, workspace_id=ws["id"], media_root=tmp_path / "m",
             cleanup_interval=0, hosted_auth=auth_v2,
         )
         c3 = TestClient(app_v2, base_url="http://127.0.0.1:8001")
-        c3.cookies.set("dva_session", cookie_val)
+        c3.cookies.set("vidnote_session", cookie_val)
 
         # Old CSRF V1 is now rejected; new CSRF V2 succeeds
         rej = c3.post(
@@ -345,9 +345,9 @@ def test_pg_zero_downtime_secret_and_ops_token_rotation(tmp_path, monkeypatch) -
 
 
 def test_pg_web_main_ops_without_secret_and_cli_pause_actor(tmp_path, monkeypatch, capsys) -> None:
-    url = os.environ.get("DVA_TEST_PG_URL")
+    url = os.environ.get("VIDNOTE_TEST_PG_URL")
     if not url:
-        pytest.skip("set DVA_TEST_PG_URL to run G4 web.main CLI test")
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run G4 web.main CLI test")
 
     from sqlalchemy.engine import make_url
 
@@ -362,19 +362,19 @@ def test_pg_web_main_ops_without_secret_and_cli_pause_actor(tmp_path, monkeypatc
         scoped_url = parsed.update_query_dict({"options": f"-csearch_path={schema}"}).render_as_string(
             hide_password=False
         )
-        monkeypatch.setenv("DVA_DATABASE_URL", scoped_url)
-        monkeypatch.delenv("DVA_DATABASE_URL_FILE", raising=False)
-        monkeypatch.setenv("DVA_HOSTED_ACCOUNTS", "1")
+        monkeypatch.setenv("VIDNOTE_DATABASE_URL", scoped_url)
+        monkeypatch.delenv("VIDNOTE_DATABASE_URL_FILE", raising=False)
+        monkeypatch.setenv("VIDNOTE_HOSTED_ACCOUNTS", "1")
         for k in (
-            "DVA_SECRET_KEY",
-            "DVA_SECRET_KEY_FILE",
-            "DVA_SECRET_KEY_PREVIOUS",
-            "DVA_SECRET_KEY_PREVIOUS_FILE",
-            "DVA_SUBMISSIONS_PAUSED",
+            "VIDNOTE_SECRET_KEY",
+            "VIDNOTE_SECRET_KEY_FILE",
+            "VIDNOTE_SECRET_KEY_PREVIOUS",
+            "VIDNOTE_SECRET_KEY_PREVIOUS_FILE",
+            "VIDNOTE_SUBMISSIONS_PAUSED",
         ):
             monkeypatch.delenv(k, raising=False)
 
-        # Read-only --ops works in Hosted mode without needing DVA_SECRET_KEY
+        # Read-only --ops works in Hosted mode without needing VIDNOTE_SECRET_KEY
         assert web.main(["--ops"]) == 0
         capsys.readouterr()
 
@@ -383,12 +383,12 @@ def test_pg_web_main_ops_without_secret_and_cli_pause_actor(tmp_path, monkeypatc
         s_prev = tmp_path / "sec_prev.txt"
         s_active.write_text(SECRET_V2 + "\n", encoding="utf-8")
         s_prev.write_text(SECRET_V1 + "\n", encoding="utf-8")
-        monkeypatch.setenv("DVA_SECRET_KEY_FILE", str(s_active))
-        monkeypatch.setenv("DVA_SECRET_KEY_PREVIOUS_FILE", str(s_prev))
+        monkeypatch.setenv("VIDNOTE_SECRET_KEY_FILE", str(s_active))
+        monkeypatch.setenv("VIDNOTE_SECRET_KEY_PREVIOUS_FILE", str(s_prev))
 
         assert web.main(["--create-invite", "g4-cli", "--invite-uses", "2"]) == 0
         out = capsys.readouterr().out
-        assert "DVA_INVITE_CODE=" in out and "DVA_INVITE_USES=2" in out
+        assert "VIDNOTE_INVITE_CODE=" in out and "VIDNOTE_INVITE_USES=2" in out
 
         assert web.main(["--pause", "--actor", "oncall-g4"]) == 0
         with engine.connect() as conn:

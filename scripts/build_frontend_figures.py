@@ -24,12 +24,12 @@ def box(parts, x, y, width, height, lines, *, dashed=False):
 def prototype(name, title):
     parts=svg_start('结构原型：'+title)
     if name in ('login','register','forgot'):
-        box(parts,28,70,260,298,['DVA','从经验中学习','回到原文核对'])
+        box(parts,28,70,260,298,['VidNote','从经验中学习','回到原文核对'])
         fields={'login':['邮箱','密码','登录'],'register':['邀请码 / 邮箱','密码 / 确认密码','创建账户'],'forgot':['邮箱','申请恢复','设置新密码']}[name]
         for index, label in enumerate(fields):box(parts,335,92+index*76,330,54,[label])
         parts.append('<text x="500" y="350" class="small" text-anchor="middle">字段校验 / 提交中 / 错误与成功反馈</text>')
     else:
-        box(parts,28,70,140,298,['DVA','工作台','新建分析','分析任务','知识库','设置'])
+        box(parts,28,70,140,298,['VidNote','工作台','新建分析','分析任务','知识库','设置'])
         if name=='overview':
             for index,label in enumerate(['笔记完成','正在处理','最近分析']):box(parts,192+index*164,70,148,64,[label])
             box(parts,192,152,476,64,['上传视频，开始学习'])
@@ -53,7 +53,7 @@ def prototype(name, title):
 
 
 def diagrams():
-    parts=svg_start('DVA 网站结构与分析流程',440)
+    parts=svg_start('VidNote 网站结构与分析流程',440)
     box(parts,245,70,230,48,['个人学习空间'])
     box(parts,28,154,206,76,['材料入口','上传 / 任务状态'])
     box(parts,257,154,206,76,['知识阅读','知识库 / 原文来源'])

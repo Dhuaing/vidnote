@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { ErrorState, LoadingState, PageHeading } from '../components/Common';
 import { Icon } from '../components/Icons';
-import type { DvaApi, SessionInfo, UsageInfo } from '../lib/types';
+import type { VidNoteApi, SessionInfo, UsageInfo } from '../lib/types';
 
 interface UsagePageProps {
-  api: DvaApi;
+  api: VidNoteApi;
   session: SessionInfo | null;
 }
 

@@ -26,11 +26,11 @@ def main() -> int:
             except Exception:  # noqa: BLE001
                 pass
 
-    parser = argparse.ArgumentParser(description="dva 反指纹冷启动连测")
+    parser = argparse.ArgumentParser(description="vidnote 反指纹冷启动连测")
     parser.add_argument("--times", type=int, default=10, help="冷启动轮数（G1 验收=10）")
     args = parser.parse_args()
 
-    from dva.browser.stealth import run_cold_start_probe
+    from vidnote.browser.stealth import run_cold_start_probe
 
     results = run_cold_start_probe(times=args.times)
     passed = sum(1 for r in results if r["pass"])

@@ -11,11 +11,11 @@ export default defineConfig(({ mode }) => {
     plugins: [react()],
     base: isDemoBuild ? './' : '/',
     define: {
-      __DVA_STANDALONE_DEMO__: JSON.stringify(isDemoBuild),
-      __DVA_REPO_URL__: JSON.stringify(repoUrl),
+      __VIDNOTE_STANDALONE_DEMO__: JSON.stringify(isDemoBuild),
+      __VIDNOTE_REPO_URL__: JSON.stringify(repoUrl),
     },
     build: {
-      outDir: path.resolve(__dirname, isDemoBuild ? 'dist-demo' : '../src/dva/static/upload'),
+      outDir: path.resolve(__dirname, isDemoBuild ? 'dist-demo' : '../src/vidnote/static/upload'),
       emptyOutDir: true,
       cssCodeSplit: false,
       sourcemap: false,

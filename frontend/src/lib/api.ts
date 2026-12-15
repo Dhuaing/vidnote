@@ -1,4 +1,4 @@
-import type { DvaApi, JobItem, JobResult, SessionInfo, UsageInfo } from './types';
+import type { VidNoteApi, JobItem, JobResult, SessionInfo, UsageInfo } from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -19,7 +19,7 @@ export class ApiError extends Error {
   }
 }
 
-export class HttpApi implements DvaApi {
+export class HttpApi implements VidNoteApi {
   csrf = '';
   onExpired: () => void = () => {};
 

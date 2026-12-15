@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from dva.config import load_config
-from dva.db.repo import Repo
-from dva.db.schema import connect
-from dva.evals import init_golden_template, run_golden_eval
-from dva.models import PointDraft, Segment, Transcript, VideoMeta, VideoSummary
+from vidnote.config import load_config
+from vidnote.db.repo import Repo
+from vidnote.db.schema import connect
+from vidnote.evals import init_golden_template, run_golden_eval
+from vidnote.models import PointDraft, Segment, Transcript, VideoMeta, VideoSummary
 
 SEGS = [{"start": 3.0, "end": 6.0, "text": "腻子没干透你就刷漆，后期必裂。"}]
 

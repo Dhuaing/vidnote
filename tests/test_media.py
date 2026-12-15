@@ -2,8 +2,8 @@
 
 import pytest
 
-from dva.extract.downloader import resolve_stream_urls
-from dva.extract.media import Artifacts, parse_pts, timeout_for
+from vidnote.extract.downloader import resolve_stream_urls
+from vidnote.extract.media import Artifacts, parse_pts, timeout_for
 
 
 def _detail():
@@ -50,7 +50,7 @@ def test_parse_pts():
 
 def test_artifacts_validate_rejects_missing():
     art = Artifacts(wav=None, frames=[])
-    from dva.extract.media import MediaError, _validate
+    from vidnote.extract.media import MediaError, _validate
 
     with pytest.raises(MediaError):
         _validate(art)  # 零产物
@@ -58,7 +58,7 @@ def test_artifacts_validate_rejects_missing():
 
 def test_reset_frames_dir_clears_stale_frames(tmp_path):
     """回归：抽帧前清残留——上次部分失败的旧帧不能混入本次 glob 计数。"""
-    from dva.extract.media import _reset_frames_dir
+    from vidnote.extract.media import _reset_frames_dir
 
     frames_dir = tmp_path / "a1_frames"
     frames_dir.mkdir()
