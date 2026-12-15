@@ -20,6 +20,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SECRET_SENTINEL = "sk-super-secret-sentinel-987654321"
 
 
+def test_env_example_does_not_activate_unforwarded_asr_knobs() -> None:
+    """Compose fixes ASR model/compute inside the media child, so the sample env
+    must not offer active variables that a self-hosted user would expect to work."""
+    example = (REPO_ROOT / ".env.example").read_text(encoding="utf-8")
+    active = [
+        line.strip()
+        for line in example.splitlines()
+        if line.strip().startswith(("DVA_ASR_MODEL=", "DVA_ASR_COMPUTE_TYPE="))
+    ]
+    assert active == []
+
+
 def test_read_secret_and_require_llm_key_support_file_secrets(tmp_path, monkeypatch) -> None:
     monkeypatch.delenv("DVA_LLM_KEY", raising=False)
     monkeypatch.delenv("DVA_LLM_KEY_FILE", raising=False)
