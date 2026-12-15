@@ -1,5 +1,7 @@
 # DVA · 视频经验知识库
 
+> **在线交互体验（免安装、无需 Key）**：[https://dhuaing.github.io/dva/](https://dhuaing.github.io/dva/)
+
 把经验类视频转化为**可核验、可检索、可导出的结构化知识手册**。
 
 DVA 提供三种渐进式使用形态，共享同一套提取与知识提炼内核：
