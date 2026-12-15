@@ -40,3 +40,26 @@
 | Hosted API 各档 | 待测 | 待测 | 不适用 | 待测 | 待核价 | 待听辨 |
 
 本机初测环境：Windows，Intel Core i9-14900HX，16GB RAM，CPU small/int8。两个 worker 分别启动、加载模型并用 30 秒音频预热后，同步处理两条 2 分钟音频，重复两轮；推理墙钟不含模型启动。模型加载+预热分别约 89.1 秒和 57.8 秒。前期同进程/冷启动双路实验波动较大，不用于容量判断。稳定两轮支持“这台笔记本可跑 2 路”的初步判断，但不能据此冻结云端容器规格。尝试启动 Docker Desktop 后，Linux Engine API 持续返回 500，目标容器复测未能运行；云 API 成本可按官方价估算，但 API 调用/质量与条款仍需 Hosted 专用凭证和云端验证。当前 2 worker / 2 路转写仍为候选配置。
+
+## 自部署容器复测（2026-12-15，G2 同轮）
+
+Linux 容器（`dva-selfhosted:local`，Python 3.12-slim，Compose `cpus=2.0`、`mem_limit=4g`；
+宿主机 i9-14900HX 32 线程，容器内 `nproc=32`、`cpu.max=200000 100000`）实测：
+
+| 项目 | 数值 | 说明 |
+| --- | --- | --- |
+| 样片 | 20.70 s MP4（H.264 640×360 + AAC 22.05 kHz 单声道，中文 TTS） | `scripts/make_g2_video.py` 生成 |
+| extract 墙钟 | **≈16 s（0.77× 实时）** | ffmpeg 抽音/抽 30 帧 + whisper small/int8 + RapidOCR 30 帧；模型已缓存 |
+| 容器峰值 RSS | **1.00 GiB**（cgroup `memory.peak=1,075,081,216 B`） | 1 s 采样最大 974 MiB、均值 351 MiB |
+| 子进程 VAS 峰值 | **9.13 GiB**（线程收敛后；未收敛 15.83 GiB） | ASR 2 线程 + OCR 1 线程 |
+| 线程数 | ASR 37 / 合计 69（未收敛 119） | `RLIMIT_AS` 校准依据 |
+| 识别质量 | 中文口播可读；OCR 命中烧录标题/步骤/时间码 | 短样本，仅作链路验证 |
+
+结论与边界：
+
+- 2 vCPU / 4 GiB 容器可稳定完成 20 s 级视频的真实 ASR+OCR，RSS 余量充足；
+  **但 20 s 样本不足以推算长视频吞吐**，T0.4 仍需用 2/5 分钟样片在目标 Hosted 规格复测。
+- `RLIMIT_AS` 必须 ≥ 12 GiB（实测 9.1 GiB + 余量），且必须收敛 ASR/OCR 线程，
+  否则按宿主核数放大的虚拟地址空间会让模型加载 `std::bad_alloc`。
+- 云 ASR（DashScope）计费/条款/质量仍未核实，`DVA_ASR_COST_MICROUNITS_PER_MINUTE` 保持 0；
+  需要专用凭证后再补 Hosted API 行。
