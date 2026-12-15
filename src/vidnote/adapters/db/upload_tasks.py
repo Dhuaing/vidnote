@@ -16,6 +16,9 @@ from vidnote.adapters.db.errors import NotFoundError, RepositoryConflictError
 from vidnote.adapters.db.job_artifacts import artifact_id
 
 
+WEB_SOURCE_TYPES = ("upload", "url")
+
+
 class UploadTasks:
     def __init__(self, engine, store, workspace_id: str, *, quota=None, abuse=None):
         self.engine, self.store, self.workspace_id = engine, store, workspace_id
@@ -102,6 +105,55 @@ class UploadTasks:
                 except Exception:
                     pass  # Ambiguous commit: preserve bytes until orphan reconciliation.
 
+    def accept_url(
+        self,
+        *,
+        url: str,
+        title: str = "",
+        mode: str = "single",
+        request_key: str,
+        enforce_active_slot: bool = True,
+    ):
+        jid, now = str(uuid4()), datetime.now(timezone.utc)
+        progress = {"source_url": url, "ingest_mode": mode}
+        if title:
+            progress["title"] = title[:160]
+        try:
+            with self.engine.begin() as conn:
+                owner = self.owner(conn, lock=True)
+                existing = conn.execute(select(analysis_jobs).where(
+                    analysis_jobs.c.workspace_id == self.workspace_id,
+                    analysis_jobs.c.idempotency_key == request_key)).mappings().one_or_none()
+                if existing is not None:
+                    return dict(existing), False
+                reserved = self.quota.reserve(conn, workspace_id=self.workspace_id, now=now) if self.quota else 0
+                if self.abuse is not None:
+                    self.abuse.check_admission(
+                        conn, workspace_id=self.workspace_id, owner_id=owner, now=now,
+                        reserve_seconds=reserved,
+                        enforce_active_slot=enforce_active_slot,
+                    )
+                job = conn.execute(analysis_jobs.insert().values(
+                    id=jid, workspace_id=self.workspace_id, created_by=owner, source_type="url",
+                    status="queued", stage="queued", progress=progress, idempotency_key=request_key,
+                    attempts=0, quota_reserved=reserved, created_at=now, updated_at=now,
+                ).returning(*analysis_jobs.c)).mappings().one()
+                conn.execute(job_admissions.insert().values(
+                    id=str(uuid4()), workspace_id=self.workspace_id, owner_id=owner,
+                    job_id=jid, created_at=now))
+                if self.quota:
+                    self.quota.record(conn, workspace_id=self.workspace_id, job_id=jid,
+                                      reserved_seconds=reserved, now=now)
+            return dict(job), True
+        except IntegrityError as exc:
+            with self.engine.connect() as conn:
+                existing = conn.execute(select(analysis_jobs).where(
+                    analysis_jobs.c.workspace_id == self.workspace_id,
+                    analysis_jobs.c.idempotency_key == request_key)).mappings().one_or_none()
+            if existing is not None:
+                return dict(existing), False
+            raise RepositoryConflictError("任务创建失败，请重试") from exc
+
     def assert_available(self):
         with self.engine.connect() as conn:
             return self.owner(conn)
@@ -111,7 +163,7 @@ class UploadTasks:
             self.owner(conn)
             row = conn.execute(select(analysis_jobs).where(
                 analysis_jobs.c.workspace_id == self.workspace_id,
-                analysis_jobs.c.source_type == "upload", analysis_jobs.c.id == job_id,
+                analysis_jobs.c.source_type.in_(WEB_SOURCE_TYPES), analysis_jobs.c.id == job_id,
             )).mappings().one_or_none()
         if row is None:
             raise NotFoundError("任务不存在")
@@ -121,7 +173,8 @@ class UploadTasks:
         with self.engine.connect() as conn:
             self.owner(conn)
             rows = conn.execute(select(analysis_jobs).where(
-                analysis_jobs.c.workspace_id == self.workspace_id, analysis_jobs.c.source_type == "upload",
+                analysis_jobs.c.workspace_id == self.workspace_id,
+                analysis_jobs.c.source_type.in_(WEB_SOURCE_TYPES),
             ).order_by(analysis_jobs.c.created_at.desc()).limit(50)).mappings().all()
         return [dict(row) for row in rows]
 
@@ -148,7 +201,7 @@ class UploadTasks:
             self.owner(conn, lock=True)
             row = conn.execute(select(analysis_jobs).where(
                 analysis_jobs.c.workspace_id == self.workspace_id, analysis_jobs.c.id == job_id,
-                analysis_jobs.c.source_type == "upload",
+                analysis_jobs.c.source_type.in_(WEB_SOURCE_TYPES),
             ).with_for_update()).mappings().one_or_none()
             if row is None:
                 raise NotFoundError("任务不存在")

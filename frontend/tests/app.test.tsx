@@ -183,4 +183,32 @@ describe('在线交互体验模式', () => {
       await screen.findByRole('heading', { level: 2, name: /产品演示-高效复盘工作流/ }),
     ).toBeInTheDocument();
   });
+
+  it('新建分析页支持切换粘贴视频链接、校验托管合集上限并提交单条分享文案', async () => {
+    window.location.hash = '#/new';
+    const view = render(<App />);
+
+    const linkTab = await screen.findByRole('tab', { name: '粘贴视频链接' });
+    fireEvent.click(linkTab);
+
+    // 切到合集批量，填超过演示托管上限（10）的数值应报错并禁点提交
+    fireEvent.click(screen.getByLabelText('主页 / 合集批量'));
+    const maxInput = screen.getByLabelText('最多采集条数（可选）');
+    fireEvent.change(maxInput, { target: { value: '15' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(/最多采集 10 条/);
+
+    // 切回单条视频并提交抖音分享文案
+    fireEvent.click(screen.getByLabelText('单条视频'));
+    const urlInput = screen.getByLabelText('视频链接或分享文案');
+    fireEvent.change(urlInput, {
+      target: { value: '4.82 复制打开抖音 https://v.douyin.com/demo123/ ' },
+    });
+    expect(view.container.querySelector('[style]')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '读取链接并开始分析' }));
+
+    await waitFor(() => {
+      expect(window.location.hash).toMatch(/^#\/tasks\/.+/);
+    });
+    expect(await screen.findByText('抓取视频文件')).toBeInTheDocument();
+  });
 });

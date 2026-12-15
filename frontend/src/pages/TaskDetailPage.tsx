@@ -12,8 +12,16 @@ interface TaskDetailPageProps {
   onJobAction: (job: JobItem, action: 'cancel' | 'delete') => void;
 }
 
-const STAGE_STEPS = [
+const UPLOAD_STEPS = [
   { key: 'queued', label: '接收视频' },
+  { key: 'extract', label: '转写与画面提取' },
+  { key: 'knowledge', label: '提炼结构化笔记' },
+  { key: 'done', label: '完成可阅读' },
+];
+
+const URL_STEPS = [
+  { key: 'queued', label: '接收链接' },
+  { key: 'fetch', label: '抓取视频文件' },
   { key: 'extract', label: '转写与画面提取' },
   { key: 'knowledge', label: '提炼结构化笔记' },
   { key: 'done', label: '完成可阅读' },
@@ -23,6 +31,10 @@ function stepState(job: JobItem, key: string): 'done' | 'current' | 'pending' {
   const completed = new Set(job.completed_stages || []);
   if (job.status === 'succeeded') return 'done';
   if (key === 'queued') return job.status === 'queued' ? 'current' : 'done';
+  if (key === 'fetch') {
+    if (completed.has('fetch') || completed.has('extract')) return 'done';
+    return job.stage === 'fetch' && job.status === 'running' ? 'current' : 'pending';
+  }
   if (key === 'extract') {
     if (completed.has('extract')) return 'done';
     return job.stage === 'extract' && job.status === 'running' ? 'current' : 'pending';
@@ -136,7 +148,7 @@ export function TaskDetailPage({
         </p>
 
         <ol className="steps" aria-label="处理阶段">
-          {STAGE_STEPS.map((s) => {
+          {(job.source_type === 'url' ? URL_STEPS : UPLOAD_STEPS).map((s) => {
             const state = stepState(job, s.key);
             return (
               <li key={s.key} className={state}>

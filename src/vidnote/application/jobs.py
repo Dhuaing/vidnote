@@ -22,6 +22,21 @@ class LeaseLost(RuntimeError):
     """Execution must stop after cancellation, lease expiry or owner revocation."""
 
 
+_SAFE_FAILURE_CODES = frozenset({
+    "INVALID_URL",
+    "UNSAFE_URL",
+    "URL_UNREACHABLE",
+    "URL_TIMEOUT",
+    "URL_TOO_LARGE",
+    "URL_TOO_LONG",
+    "URL_AUTH_REQUIRED",
+    "URL_UNSUPPORTED",
+    "URL_UNAVAILABLE",
+    "URL_FETCH_FAILED",
+    "INVALID_MEDIA",
+})
+
+
 class RetryableJobError(RuntimeError):
     """A handler explicitly declares a transient failure safe to retry."""
 
@@ -125,8 +140,11 @@ class JobWorker:
             return True
         except RetryableJobError:
             status, code = "retrying", "TRANSIENT_FAILURE"
-        except Exception:
-            log.warning("worker job failed job=%s attempt=%s", job["id"], job["attempts"])
+        except Exception as exc:
+            candidate = getattr(exc, "code", None)
+            if isinstance(candidate, str) and candidate in _SAFE_FAILURE_CODES:
+                code = candidate
+            log.warning("worker job failed job=%s attempt=%s code=%s", job["id"], job["attempts"], code)
         finally:
             stop.set()
             if thread.ident is not None:

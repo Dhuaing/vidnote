@@ -71,3 +71,26 @@ class UploadPipeline:
         markdown = render_manual(rendered, None)
         ctx.check_cancelled()
         self.artifacts.save_knowledge(ctx.job, verified, markdown=markdown, model=self.model)
+
+
+class UrlPipeline(UploadPipeline):
+    """3-stage pipeline for public video URLs: fetch -> extract -> knowledge."""
+
+    def __init__(self, artifacts, fetcher, extractor, llm_factory, *, model: str, usage_hook=None):
+        super().__init__(artifacts, extractor, llm_factory, model=model, usage_hook=usage_hook)
+        self.fetcher = fetcher
+
+    def stages(self):
+        return [("fetch", self.fetch), ("extract", self.extract), ("knowledge", self.knowledge)]
+
+    def fetch(self, ctx):
+        if self.artifacts.has_extraction(ctx.job) or self.artifacts.has_media(ctx.job):
+            return
+        source_url = str((ctx.job.get("progress") or {}).get("source_url") or "").strip()
+        if not source_url:
+            raise ValueError("missing source_url for url job")
+        fetched_title = self.fetcher(ctx.job, source_url, ctx)
+        ctx.check_cancelled()
+        if fetched_title:
+            ctx.progress["title"] = str(fetched_title).strip()[:160]
+            ctx.pulse()

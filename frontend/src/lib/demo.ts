@@ -1,5 +1,14 @@
 import { ApiError } from './api';
-import type { VidNoteApi, JobItem, JobResult, SessionInfo, UsageInfo, UserInfo } from './types';
+import type {
+  JobItem,
+  JobResult,
+  LinkSubmitPayload,
+  LinkSubmitResponse,
+  SessionInfo,
+  UsageInfo,
+  UserInfo,
+  VidNoteApi,
+} from './types';
 
 const wait = (duration = 180, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
@@ -192,7 +201,13 @@ export class DemoApi implements VidNoteApi {
       mode: 'hosted',
       model_provider: '演示模型服务（不会联网）',
       user: copy(this.user),
-      capabilities: { accounts: true, usage: true, submissions_paused: false },
+      capabilities: {
+        accounts: true,
+        usage: true,
+        submissions_paused: false,
+        url_ingest: true,
+        collection_max_videos: 10,
+      },
       demo: true,
     };
   }
@@ -286,6 +301,55 @@ export class DemoApi implements VidNoteApi {
     this.keys.set(key, job.id);
     this.readings.set(job.id, makeUploadedDemoReading(job.title || '新上传的演示视频'));
     return copy(job);
+  }
+
+  async submitLink(payload: LinkSubmitPayload, key: string): Promise<LinkSubmitResponse> {
+    await wait(240);
+    const match = (payload.text || '').match(/https?:\/\/[^\s]+/i);
+    if (!match) {
+      throw new ApiError('未识别到有效链接，请提供以 https:// 开头的视频地址。', 422, 'INVALID_URL');
+    }
+    const mode = payload.mode === 'collection' ? 'collection' : 'single';
+    const cap = 10;
+    if (mode === 'collection' && payload.max_videos && payload.max_videos > cap) {
+      throw new ApiError(`公网托管模式单次主页/合集最多采集 ${cap} 条视频。`, 422, 'COLLECTION_LIMIT_EXCEEDED', {
+        max_videos: cap,
+      });
+    }
+    const count = mode === 'collection' ? Math.min(payload.max_videos || 3, 3) : 1;
+    const created: DemoJob[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const title =
+        mode === 'collection'
+          ? `链接合集演示第 ${i + 1} 讲 · 经验复盘`
+          : '链接解析演示 · 拆解复杂问题';
+      const job: DemoJob = {
+        id: crypto.randomUUID(),
+        title,
+        source_type: 'url',
+        status: 'queued',
+        stage: 'queued',
+        attempts: 0,
+        error_code: null,
+        created_at: new Date().toISOString(),
+        completed_stages: [],
+        started: Date.now() + i * 200,
+      };
+      this.jobs.unshift(job);
+      this.keys.set(`${key}:${i}`, job.id);
+      this.readings.set(job.id, makeUploadedDemoReading(title));
+      created.push(copy(job));
+    }
+    return {
+      mode,
+      job: created[0],
+      jobs: created,
+      admitted: created.length,
+      total_discovered: created.length,
+      max_videos: mode === 'collection' ? cap : null,
+      skipped_by_limit: 0,
+      limit_message: '',
+    };
   }
 
   async login({ email, password }: { email: string; password: string }): Promise<SessionInfo> {

@@ -71,6 +71,10 @@ services:
       # Only used by the Hosted ops endpoint's ASR cost split; harmless self-hosted.
       VIDNOTE_ASR_PROVIDER: ${VIDNOTE_ASR_PROVIDER:-local}
       VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE: ${VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE:-}
+      # Multi-platform video URL & collection ingestion (self-hosted collection defaults to unlimited).
+      VIDNOTE_URL_INGEST_ENABLED: ${VIDNOTE_URL_INGEST_ENABLED:-1}
+      VIDNOTE_SELFHOSTED_COLLECTION_MAX_VIDEOS: ${VIDNOTE_SELFHOSTED_COLLECTION_MAX_VIDEOS:-0}
+      VIDNOTE_YTDLP_COOKIES_FILE: ${VIDNOTE_YTDLP_COOKIES_FILE:-}
     volumes:
       - vidnote_private_media:/var/lib/vidnote/private_media
       - vidnote_app_data:/var/lib/vidnote/data
@@ -125,6 +129,8 @@ services:
       VIDNOTE_ASR_CLOUD_KEY: ${VIDNOTE_ASR_CLOUD_KEY:-}
       # Cross-provider LLM-key reuse is refused unless this is 1.
       VIDNOTE_ASR_CLOUD_ALLOW_LLM_KEY: ${VIDNOTE_ASR_CLOUD_ALLOW_LLM_KEY:-0}
+      VIDNOTE_URL_INGEST_ENABLED: ${VIDNOTE_URL_INGEST_ENABLED:-1}
+      VIDNOTE_YTDLP_COOKIES_FILE: ${VIDNOTE_YTDLP_COOKIES_FILE:-}
     volumes:
       - vidnote_private_media:/var/lib/vidnote/private_media
       - vidnote_app_data:/var/lib/vidnote/data

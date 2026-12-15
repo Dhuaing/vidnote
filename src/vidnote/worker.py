@@ -15,8 +15,9 @@ from vidnote.abuse import abuse_from_environment
 from vidnote.adapters.db import JobRepository, make_postgres_engine, metadata
 from vidnote.adapters.db.job_artifacts import UploadArtifacts
 from vidnote.adapters.media.local_upload import LocalUploadExtractor
+from vidnote.adapters.media.private_store import PrivateMediaStore
 from vidnote.application.jobs import JobWorker
-from vidnote.application.uploads import UploadPipeline
+from vidnote.application.uploads import UploadPipeline, UrlPipeline
 from vidnote.config import load_config, read_secret, resolve_database_url
 from vidnote.extract.asr_cloud import (
     CloudAsrConfig,
@@ -24,6 +25,11 @@ from vidnote.extract.asr_cloud import (
     asr_provider_from_environment,
     fallback_local_enabled,
     llm_key_reusable_for_cloud_asr,
+)
+from vidnote.extract.url_ingest import (
+    cookies_file_from_environment,
+    download_video_url,
+    url_ingest_policy_from_environment,
 )
 from vidnote.quota import QuotaService, quota_from_environment
 from vidnote.usage import UsageLedgerService, usage_from_environment
@@ -79,8 +85,41 @@ def build_worker(engine, *, config_root: Path, media_root: Path):
 
         return sink
 
+    extractor = LocalUploadExtractor(media_root, config_root)
     pipeline = UploadPipeline(
-        artifacts, LocalUploadExtractor(media_root, config_root), guarded_client,
+        artifacts, extractor, guarded_client,
+        model=cfg.llm_model, usage_hook=usage_hook if usage is not None else None)
+    store_media = PrivateMediaStore(media_root)
+    url_policy = url_ingest_policy_from_environment()
+
+    def url_fetcher(job, source_url: str, ctx) -> str:
+        import tempfile
+        from uuid import UUID
+
+        work_dir = media_root.resolve() / ".work" / str(UUID(job["workspace_id"])) / str(UUID(job["id"]))
+        work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with tempfile.TemporaryDirectory(prefix="fetch-", dir=work_dir) as folder:
+            downloaded = download_video_url(
+                source_url,
+                Path(folder),
+                max_bytes=url_policy.max_download_bytes,
+                max_duration=url_policy.max_duration_seconds,
+                timeout=url_policy.download_timeout_seconds,
+                cancel_check=ctx.check_cancelled,
+                cookies_file=cookies_file_from_environment(),
+            )
+            artifacts.register_media(
+                job,
+                downloaded.path,
+                store=store_media,
+                extension="mp4",
+                mime="video/mp4",
+                size=downloaded.size_bytes,
+            )
+            return downloaded.title
+
+    url_pipeline = UrlPipeline(
+        artifacts, url_fetcher, extractor, guarded_client,
         model=cfg.llm_model, usage_hook=usage_hook if usage is not None else None)
     store = JobRepository(engine)
     quota = quota_from_environment(engine)
@@ -88,7 +127,7 @@ def build_worker(engine, *, config_root: Path, media_root: Path):
         store = QuotaSettlingStore(store, quota)  # type: ignore[assignment]
     store = PauseAwareStore(store, abuse_from_environment(engine))  # type: ignore[assignment]
     return JobWorker(store, authorize=artifacts.authorize,
-                     pipelines={"upload": pipeline.stages()})
+                     pipelines={"upload": pipeline.stages(), "url": url_pipeline.stages()})
 
 
 class QuotaSettlingStore:

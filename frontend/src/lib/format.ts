@@ -29,7 +29,8 @@ export function stageLabel(job: JobItem): string {
   if (job.status === 'succeeded') return '学习笔记已整理完成，可随时阅读与核对原文';
   if (job.status === 'cancelled') return '任务已停止，不再继续处理';
   if (job.status === 'failed') return errorExplanation(job.error_code);
-  if (job.status === 'queued') return '视频已接收，等待后台 Worker 领取';
+  if (job.status === 'queued') return '任务已进入队列，等待后台 Worker 领取';
+  if (job.stage === 'fetch') return '正在通过链接抓取并校验视频文件';
   if (job.stage === 'extract') return '正在提取语音转写与画面文字';
   if (job.stage === 'knowledge') return '正在提炼经验条目并整理为结构化笔记';
   return '后台正在处理';
@@ -40,13 +41,29 @@ export function errorExplanation(code: string | null): string {
     case 'OWNER_UNAVAILABLE':
       return '当前工作区账户不可用，任务已中止。';
     case 'ATTEMPTS_EXHAUSTED':
-      return '多次重试后仍未完成，请检查模型服务或媒体文件后重新上传。';
+      return '多次重试后仍未完成，请检查模型服务或媒体文件后重试。';
     case 'UNSUPPORTED_SOURCE':
       return '当前来源类型不受支持。';
     case 'TRANSIENT_FAILURE':
       return '外部模型或处理临时异常，系统会自动重试。';
+    case 'URL_AUTH_REQUIRED':
+      return '该平台链接需要登录态才能抓取；自部署可挂载只读 Cookie 文件，或下载视频后本地上传。';
+    case 'URL_TOO_LARGE':
+      return '目标视频超过 200MiB 体积上限。';
+    case 'URL_TOO_LONG':
+      return '目标视频超过单条最长 2 小时限制。';
+    case 'URL_UNSUPPORTED':
+      return '暂不支持解析该链接格式，请确认是具体视频页或下载后本地上传。';
+    case 'URL_UNAVAILABLE':
+      return '目标视频不可用或非公开内容。';
+    case 'UNSAFE_URL':
+      return '链接指向受限地址，已被安全策略拦截。';
+    case 'URL_FETCH_FAILED':
+    case 'URL_TIMEOUT':
+    case 'URL_UNREACHABLE':
+      return '链接视频抓取失败或超时，请稍后重试或改用本地上传。';
     default:
-      return '处理未能完成，可以重新上传或查看后台日志。';
+      return '处理未能完成，可以重新提交或查看后台日志。';
   }
 }
 
@@ -113,7 +130,8 @@ export function stagePercent(job: JobItem): number | null {
   if (job.stage === 'deleting') return null;
   if (job.status === 'succeeded') return 100;
   if (job.status === 'queued') return 12;
-  if (job.stage === 'extract') return 46;
+  if (job.stage === 'fetch') return 28;
+  if (job.stage === 'extract') return 54;
   if (job.stage === 'knowledge') return 82;
   return null;
 }

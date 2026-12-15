@@ -520,13 +520,13 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
                     }
 
                     # ============================================================
-                    # 4. Source Connector Audit (Upload-Only Gate, authenticated)
+                    # 4. Source Connector & SSRF Audit (authenticated)
                     # ============================================================
                     api_routes = sorted(
                         {getattr(r, "path", "") for r in app_v2.routes if getattr(r, "path", "").startswith("/api/")}
                     )
                     negative_probes = {}
-                    for probe_path in ("/api/collect", "/api/bloggers", "/api/links", "/api/ingest"):
+                    for probe_path in ("/api/collect", "/api/bloggers", "/api/ingest"):
                         get_rc = c_v2.get(probe_path).status_code
                         post_rc = c_v2.post(
                             probe_path,
@@ -536,15 +536,30 @@ def run_drill(*, pg_url: str, pg_container: str) -> dict:
                         negative_probes[probe_path] = {"get": get_rc, "post": post_rc}
                         assert get_rc == 404, f"expected 404 for GET {probe_path}, got {get_rc}"
                         assert post_rc == 404, f"expected 404 for POST {probe_path}, got {post_rc}"
-                    forbidden = ("collect", "blogger", "douyin", "connector", "link", "ingest", "crawl")
+                    # Approved /api/links must block SSRF targets (loopback, metadata, RFC1918, file://)
+                    ssrf_probes = {}
+                    for bad_url in (
+                        "http://127.0.0.1:8001/healthz",
+                        "http://169.254.169.254/latest/meta-data/",
+                        "http://10.0.0.1/internal",
+                        "file:///etc/passwd",
+                    ):
+                        resp = c_v2.post(
+                            "/api/links",
+                            json={"url": bad_url, "mode": "single"},
+                            headers={"Origin": ORIGIN, "X-CSRF-Token": csrf_v2},
+                        )
+                        ssrf_probes[bad_url] = resp.status_code
+                        assert resp.status_code == 422, f"SSRF target not blocked: {bad_url} -> {resp.status_code}"
+                    forbidden = ("collect", "blogger", "douyin", "connector", "ingest", "crawl")
                     assert all(not any(f in p.lower() for f in forbidden) for p in api_routes)
 
                     source_audit_report = {
                         "passed": True,
                         "hosted_api_routes": api_routes,
                         "negative_probes": negative_probes,
-                        "upload_only_enforced": True,
-                        "external_link_connectors_enabled": [],
+                        "ssrf_probes_blocked": ssrf_probes,
+                        "approved_ingestion_tracks": ["upload", "url_ytdlp_ssrf_guarded"],
                     }
 
                     # ============================================================

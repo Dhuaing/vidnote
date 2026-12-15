@@ -8,10 +8,11 @@ import { useHashRoute } from './hooks/useHashRoute';
 import { useJobs } from './hooks/useJobs';
 import { usePreferences } from './hooks/usePreferences';
 import { useUpload } from './hooks/useUpload';
-import { HttpApi } from './lib/api';
+import { ApiError, HttpApi } from './lib/api';
 import { DemoApi, createDemoSampleFile } from './lib/demo';
 import { isActiveJob } from './lib/format';
-import type { VidNoteApi, SessionInfo } from './lib/types';
+import type { LinkSubmitPayload, SessionInfo, VidNoteApi } from './lib/types';
+import { withResetHint } from './hooks/useUpload';
 import { AuthPage } from './pages/AuthPage';
 import { LibraryPage } from './pages/LibraryPage';
 import { NewAnalysisPage } from './pages/NewAnalysisPage';
@@ -60,6 +61,7 @@ export function App() {
   const dialogResolverRef = useRef<((res: { confirmed: boolean; typed?: string }) => void) | null>(null);
 
   const [authEmail, setAuthEmail] = useState('');
+  const [linkBusy, setLinkBusy] = useState(false);
   const epochRef = useRef(0);
 
   const notify = useCallback((message: string, kind: 'success' | 'error' | 'info' = 'success') => {
@@ -199,6 +201,50 @@ export function App() {
     [api, reloadJobs, setJobs, setJobsState],
   );
 
+  const handleSubmitLink = useCallback(
+    async (payload: LinkSubmitPayload): Promise<boolean> => {
+      if (linkBusy || expired || !api.submitLink) return false;
+      setLinkBusy(true);
+      try {
+        const res = await api.submitLink(payload, crypto.randomUUID());
+        epochRef.current += 1;
+        queuedRefreshRef.current = true;
+        await reloadJobs();
+        if (res.admitted === 1 && res.job?.id) {
+          navigate(`/tasks/${res.job.id}`);
+        } else {
+          navigate('/tasks');
+        }
+        const suffix =
+          res.skipped_by_limit && res.limit_message
+            ? `（另有 ${res.skipped_by_limit} 条受限于配额/并发未入队：${res.limit_message}）`
+            : '';
+        notify(
+          demo
+            ? `演示链接已入队 ${res.admitted} 条（未访问外部网络）。`
+            : res.admitted > 1
+              ? `已解析并加入 ${res.admitted} 条视频到分析队列${suffix}。`
+              : `视频链接已接收，后台将自动抓取并分析${suffix}。`,
+        );
+        return true;
+      } catch (err) {
+        notify(
+          err instanceof ApiError
+            ? withResetHint(err.message, err.details)
+            : err instanceof Error
+              ? err.message
+              : '链接提交失败，请重试。',
+          'error',
+        );
+        await reloadJobs();
+        return false;
+      } finally {
+        setLinkBusy(false);
+      }
+    },
+    [api, demo, expired, linkBusy, navigate, notify, queuedRefreshRef, reloadJobs],
+  );
+
   const handleLogout = useCallback(async () => {
     try {
       await api.logout();
@@ -277,10 +323,14 @@ export function App() {
         upload={upload}
         paused={Boolean(session.capabilities.submissions_paused)}
         demo={demo}
+        urlIngestEnabled={session.capabilities.url_ingest !== false}
+        collectionMaxVideos={session.capabilities.collection_max_videos ?? null}
+        linkBusy={linkBusy}
         onChooseFile={handleChooseFile}
         onStartUpload={() => void handleStartUpload()}
         onTrySampleUpload={() => void handleStartUpload(createDemoSampleFile())}
         onStopUpload={abortUpload}
+        onSubmitLink={handleSubmitLink}
       />
     );
   } else if (routeState.path === 'new') {
@@ -292,10 +342,12 @@ export function App() {
         uploadBusy={uploadBusy}
         upload={upload}
         demo={demo}
+        linkBusy={linkBusy}
         onChooseFile={handleChooseFile}
         onStartUpload={() => void handleStartUpload()}
         onTrySampleUpload={() => void handleStartUpload(createDemoSampleFile())}
         onStopUpload={abortUpload}
+        onSubmitLink={handleSubmitLink}
       />
     );
   } else if (routeState.path === 'tasks') {

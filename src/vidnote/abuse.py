@@ -203,6 +203,7 @@ class AbuseGuard:
         owner_id: str,
         now: datetime | None = None,
         reserve_seconds: int = 0,
+        enforce_active_slot: bool = True,
     ) -> None:
         """Refuse a new upload; must run inside the admission transaction.
 
@@ -212,12 +213,13 @@ class AbuseGuard:
         now = now or utcnow()
         self.ensure_open(conn)
 
-        active = self.active_jobs(conn, owner_id=owner_id)
-        if active >= self.policy.max_active_jobs:
-            raise ActiveJobLimitExceeded(
-                "已有进行中的任务，请等待或取消",
-                details={"limit": self.policy.max_active_jobs, "active": active},
-            )
+        if enforce_active_slot:
+            active = self.active_jobs(conn, owner_id=owner_id)
+            if active >= self.policy.max_active_jobs:
+                raise ActiveJobLimitExceeded(
+                    "已有进行中的任务，请等待或取消",
+                    details={"limit": self.policy.max_active_jobs, "active": active},
+                )
 
         if self.policy.monthly_job_limit:
             used = self.jobs_since(conn, owner_id=owner_id, since=month_start(now))

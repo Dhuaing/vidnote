@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from uuid import NAMESPACE_URL, uuid5
+from pathlib import Path
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
@@ -63,6 +64,61 @@ class UploadArtifacts:
             analysis_jobs.c.id == job["id"], analysis_jobs.c.lease_until > func.clock_timestamp(),
         )).first():
             raise LeaseLost("lease expired while waiting for artifact locks")
+
+    def has_media(self, job) -> bool:
+        with self.engine.connect() as conn:
+            return conn.execute(select(media_objects.c.id).where(
+                media_objects.c.workspace_id == job["workspace_id"],
+                media_objects.c.job_id == job["id"],
+                media_objects.c.deleted_at.is_(None),
+                media_objects.c.expires_at > func.now(),
+            )).first() is not None
+
+    def register_media(
+        self,
+        job,
+        temporary: Path,
+        *,
+        store,
+        extension: str = "mp4",
+        mime: str = "video/mp4",
+        size: int,
+    ) -> dict:
+        """Lease-fenced atomic registration of a fetched video into private storage."""
+        ws, jid = job["workspace_id"], job["id"]
+        oid = str(uuid4())
+        now = datetime.now(timezone.utc)
+        store.validate(temporary, extension=extension, mime=mime, size=size)
+        key, target = store.destination(ws, jid, oid, extension)
+        moved = False
+        committed = False
+        try:
+            with self.engine.begin() as conn:
+                self._lock(conn, job)
+                existing = conn.execute(select(media_objects).where(
+                    media_objects.c.workspace_id == ws,
+                    media_objects.c.job_id == jid,
+                    media_objects.c.deleted_at.is_(None),
+                    media_objects.c.expires_at > func.now(),
+                )).mappings().first()
+                if existing is not None:
+                    return dict(existing)
+                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                temporary.replace(target)
+                moved = True
+                row = conn.execute(media_objects.insert().values(
+                    id=oid, workspace_id=ws, job_id=jid, object_key=key,
+                    media_type=mime, size_bytes=size, created_at=now,
+                    expires_at=now + timedelta(days=7),
+                ).returning(*media_objects.c)).mappings().one()
+            committed = True
+            return dict(row)
+        finally:
+            if moved and not committed:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def media(self, job):
         with self.engine.connect() as conn:

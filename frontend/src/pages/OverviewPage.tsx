@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { EmptyState, LoadingState } from '../components/Common';
 import { Icon } from '../components/Icons';
 import { formatBytes, isActiveJob, jobTitle, relativeTime, statusLabel } from '../lib/format';
-import type { JobItem, UploadProgress } from '../lib/types';
+import type { JobItem, LinkIngestMode, LinkSubmitPayload, UploadProgress } from '../lib/types';
 
 interface OverviewPageProps {
   jobs: JobItem[];
@@ -13,10 +13,14 @@ interface OverviewPageProps {
   upload: UploadProgress;
   paused: boolean;
   demo?: boolean;
+  urlIngestEnabled?: boolean;
+  collectionMaxVideos?: number | null;
+  linkBusy?: boolean;
   onChooseFile: (file: File | null) => void;
   onStartUpload: () => void;
   onTrySampleUpload?: () => void;
   onStopUpload: () => void;
+  onSubmitLink?: (payload: LinkSubmitPayload) => Promise<boolean>;
 }
 
 export function OverviewPage({
@@ -28,12 +32,20 @@ export function OverviewPage({
   upload,
   paused,
   demo = false,
+  urlIngestEnabled = false,
+  collectionMaxVideos = null,
+  linkBusy = false,
   onChooseFile,
   onStartUpload,
   onTrySampleUpload,
   onStopUpload,
+  onSubmitLink,
 }: OverviewPageProps) {
   const [dragging, setDragging] = useState(false);
+  const canUseLink = urlIngestEnabled && Boolean(onSubmitLink);
+  const [quickTab, setQuickTab] = useState<'upload' | 'link'>('upload');
+  const [linkText, setLinkText] = useState('');
+  const [linkMode, setLinkMode] = useState<LinkIngestMode>('single');
 
   const completed = jobs.filter((j) => j.status === 'succeeded');
   const active = jobs.filter((j) => isActiveJob(j) && j.stage !== 'deleting');
@@ -133,85 +145,165 @@ export function OverviewPage({
               </p>
             )}
 
-            <div
-              className={`mini-dropzone${dragging ? ' dragging' : ''}`}
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragging(true);
-              }}
-              onDragLeave={() => setDragging(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragging(false);
-                if (paused) return;
-                const dropped = e.dataTransfer.files?.[0];
-                if (dropped) onChooseFile(dropped);
-              }}
-            >
-              <input
-                type="file"
-                accept=".mp4,.mov,video/mp4,video/quicktime"
-                disabled={uploadBusy || paused}
-                aria-label="快速选择视频文件"
-                onChange={(e) => {
-                  onChooseFile(e.target.files?.[0] || null);
-                  e.currentTarget.value = '';
-                }}
-              />
-              <span className="mini-drop-icon" aria-hidden="true">
-                <Icon name="upload" />
-              </span>
-              <strong>{file ? file.name : '拖入或点击选择 MP4 / MOV'}</strong>
-              <span className="muted small">
-                {file ? (
-                  <span className="mono">{formatBytes(file.size)}</span>
-                ) : (
-                  '单文件不超过 200MiB'
-                )}
-              </span>
-            </div>
-
-            {file && fileProblem && (
-              <p className="field-error" role="alert">
-                {fileProblem}
-              </p>
-            )}
-
-            {uploadBusy ? (
-              <div className="quick-upload-bar">
-                <div className="section-head">
-                  <span className="small muted">
-                    {upload.phase === 'confirming'
-                      ? '正在确认接收…'
-                      : `上传中 · ${upload.percent}%`}
-                  </span>
-                  <button type="button" className="button quiet" onClick={onStopUpload}>
-                    停止
-                  </button>
-                </div>
-                <progress max={100} value={upload.percent} />
-              </div>
-            ) : file ? (
-              <button
-                type="button"
-                className="button primary pill full-width"
-                disabled={!canStart}
-                onClick={onStartUpload}
-              >
-                开始分析这段视频
-              </button>
-            ) : (
-              demo &&
-              onTrySampleUpload &&
-              !paused && (
+            {canUseLink && (
+              <div className="ingest-tabs compact" role="tablist" aria-label="快速投递方式">
                 <button
                   type="button"
-                  className="button quiet pill full-width"
-                  onClick={onTrySampleUpload}
+                  role="tab"
+                  aria-selected={quickTab === 'upload'}
+                  className={`ingest-tab${quickTab === 'upload' ? ' active' : ''}`}
+                  onClick={() => setQuickTab('upload')}
                 >
-                  没有本地视频？一键试传示例视频
+                  本地视频
                 </button>
-              )
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={quickTab === 'link'}
+                  className={`ingest-tab${quickTab === 'link' ? ' active' : ''}`}
+                  onClick={() => setQuickTab('link')}
+                >
+                  视频链接
+                </button>
+              </div>
+            )}
+
+            {quickTab === 'link' && canUseLink ? (
+              <form
+                className="quick-link-form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!linkText.trim() || linkBusy || paused || !onSubmitLink) return;
+                  const ok = await onSubmitLink({ text: linkText.trim(), mode: linkMode });
+                  if (ok) setLinkText('');
+                }}
+              >
+                <div className="link-mode-row compact" role="radiogroup" aria-label="快捷链接模式">
+                  <label className={`mode-chip${linkMode === 'single' ? ' active' : ''}`}>
+                    <input
+                      type="radio"
+                      name="quick-link-mode"
+                      checked={linkMode === 'single'}
+                      onChange={() => setLinkMode('single')}
+                      disabled={linkBusy || paused}
+                    />
+                    <span>单条视频</span>
+                  </label>
+                  <label className={`mode-chip${linkMode === 'collection' ? ' active' : ''}`}>
+                    <input
+                      type="radio"
+                      name="quick-link-mode"
+                      checked={linkMode === 'collection'}
+                      onChange={() => setLinkMode('collection')}
+                      disabled={linkBusy || paused}
+                    />
+                    <span>
+                      {collectionMaxVideos !== null
+                        ? `主页/合集（≤${collectionMaxVideos}条）`
+                        : '主页/合集（不限）'}
+                    </span>
+                  </label>
+                </div>
+                <textarea
+                  className="link-textarea compact"
+                  rows={3}
+                  disabled={linkBusy || paused}
+                  aria-label="粘贴视频链接或分享文案"
+                  placeholder="粘贴抖音、B 站、YouTube 等链接或分享文案…"
+                  value={linkText}
+                  onChange={(e) => setLinkText(e.target.value)}
+                />
+                <button
+                  type="submit"
+                  className="button primary pill full-width"
+                  disabled={!linkText.trim() || linkBusy || paused}
+                >
+                  {linkBusy ? '正在解析链接…' : '解析并开始分析'}
+                </button>
+              </form>
+            ) : (
+              <>
+                <div
+                  className={`mini-dropzone${dragging ? ' dragging' : ''}`}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setDragging(true);
+                  }}
+                  onDragLeave={() => setDragging(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setDragging(false);
+                    if (paused) return;
+                    const dropped = e.dataTransfer.files?.[0];
+                    if (dropped) onChooseFile(dropped);
+                  }}
+                >
+                  <input
+                    type="file"
+                    accept=".mp4,.mov,video/mp4,video/quicktime"
+                    disabled={uploadBusy || paused}
+                    aria-label="快速选择视频文件"
+                    onChange={(e) => {
+                      onChooseFile(e.target.files?.[0] || null);
+                      e.currentTarget.value = '';
+                    }}
+                  />
+                  <span className="mini-drop-icon" aria-hidden="true">
+                    <Icon name="upload" />
+                  </span>
+                  <strong>{file ? file.name : '拖入或点击选择 MP4 / MOV'}</strong>
+                  <span className="muted small">
+                    {file ? (
+                      <span className="mono">{formatBytes(file.size)}</span>
+                    ) : (
+                      '单文件不超过 200MiB'
+                    )}
+                  </span>
+                </div>
+
+                {file && fileProblem && (
+                  <p className="field-error" role="alert">
+                    {fileProblem}
+                  </p>
+                )}
+
+                {uploadBusy ? (
+                  <div className="quick-upload-bar">
+                    <div className="section-head">
+                      <span className="small muted">
+                        {upload.phase === 'confirming'
+                          ? '正在确认接收…'
+                          : `上传中 · ${upload.percent}%`}
+                      </span>
+                      <button type="button" className="button quiet" onClick={onStopUpload}>
+                        停止
+                      </button>
+                    </div>
+                    <progress max={100} value={upload.percent} />
+                  </div>
+                ) : file ? (
+                  <button
+                    type="button"
+                    className="button primary pill full-width"
+                    disabled={!canStart}
+                    onClick={onStartUpload}
+                  >
+                    开始分析这段视频
+                  </button>
+                ) : (
+                  demo &&
+                  onTrySampleUpload &&
+                  !paused && (
+                    <button
+                      type="button"
+                      className="button quiet pill full-width"
+                      onClick={onTrySampleUpload}
+                    >
+                      没有本地视频？一键试传示例视频
+                    </button>
+                  )
+                )}
+              </>
             )}
           </div>
 

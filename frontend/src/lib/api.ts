@@ -1,4 +1,12 @@
-import type { VidNoteApi, JobItem, JobResult, SessionInfo, UsageInfo } from './types';
+import type {
+  JobItem,
+  JobResult,
+  LinkSubmitPayload,
+  LinkSubmitResponse,
+  SessionInfo,
+  UsageInfo,
+  VidNoteApi,
+} from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -25,13 +33,13 @@ export class HttpApi implements VidNoteApi {
 
   async request<T = unknown>(
     path: string,
-    { signal, raw = false, ...options }: RequestInit & { raw?: boolean } = {},
+    { signal, raw = false, timeoutMs = 20000, ...options }: RequestInit & { raw?: boolean; timeoutMs?: number } = {},
   ): Promise<T> {
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal?.aborted) controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
-    const timeout = setTimeout(() => controller.abort('timeout'), 20000);
+    const timeout = setTimeout(() => controller.abort('timeout'), timeoutMs);
     try {
       const response = await fetch(path, {
         ...options,
@@ -129,6 +137,18 @@ export class HttpApi implements VidNoteApi {
   remove(id: string): Promise<{ status: string } | null> {
     return this.request<{ status: string } | null>(`/api/jobs/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    });
+  }
+
+  submitLink(payload: LinkSubmitPayload, key: string): Promise<LinkSubmitResponse> {
+    return this.request<LinkSubmitResponse>('/api/links', {
+      method: 'POST',
+      timeoutMs: 65000,
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify(payload),
     });
   }
 

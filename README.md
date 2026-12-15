@@ -6,7 +6,7 @@
 
 VidNote 提供三种渐进式使用形态，共享同一套提取与知识提炼内核：
 
-1. **自部署 Web 上传版（推荐，Docker Compose + BYOK）**：浏览器上传单段 MP4 / MOV，后台独立 Worker 自动完成语音转写（本机 CPU Whisper 或可选云端 Paraformer）、关键帧 OCR 与大模型结构化归纳，每一条结论均附原始引句与时间戳，可随时对照核验或导出 Markdown。
+1. **自部署 Web 版（推荐，Docker Compose + BYOK）**：支持**本地上传 MP4 / MOV** 或**直接粘贴抖音、B 站、YouTube 等平台链接 / 主页合集**（`yt-dlp` 多平台解析，自部署主页采集默认不设上限），后台独立 Worker 自动完成抓取、语音转写（本机 CPU Whisper 或可选云端 Paraformer）、关键帧 OCR 与大模型结构化归纳，每一条结论均附原始引句与时间戳，可随时对照核验或导出 Markdown。
 2. **零成本在线交互体验站（GitHub Pages / Cloudflare Pages）**：纯前端静态体验包，开箱体验工作台、书房精读一体化视图、按需滑出原文溯源、`Ctrl+K` 全局检索、5 套纯 CSS 配色与一键模拟上传，无需服务器或 API Key。
 3. **邀请制托管多用户版（Hosted Beta）**：在自部署基础上叠加 `compose.hosted.yaml`，提供邀请注册、多租户工作区隔离、每用户月/日媒体额度、全站月度预算熔断、运维监控 `/api/ops/status` 与零停机密钥轮换；同时完整保留原有本地 **CLI / SQLite 模式**。
 
@@ -67,7 +67,8 @@ docker compose -f compose.yaml -f compose.secrets.yaml up -d --build
 
 启动后访问 **http://127.0.0.1:8001**（默认端口可通过 `VIDNOTE_WEB_PORT` 修改；也可在任意本地实例后拼 `?demo=1#/overview` 进入交互演示模式）。
 
-- 语音转写（ASR）默认在容器内跑**本机 CPU faster-whisper**（边际成本 ¥0、音频不出站）；如需降噪标点或卸载 CPU，可切 `VIDNOTE_ASR_PROVIDER=cloud` 启用 DashScope Paraformer 实时识别，详见 [托管 ASR 生产配置](docs/托管ASR生产配置.md)。
+- **多平台视频链接与主页采集**：支持直接粘贴单条视频链接（含抖音分享口令自动提取 URL）或选择「主页 / 合集批量」采集（基于 `yt-dlp` 与严格公网 SSRF 校验）。自部署模式默认不设单次采集上限；Hosted 公网模式默认限制单次 ≤ 10 条（`VIDNOTE_HOSTED_COLLECTION_MAX_VIDEOS`）并受并发与配额约束。遇抖音等平台的登录风控视频时，可在自部署挂载只读 `VIDNOTE_YTDLP_COOKIES_FILE` 或改用本地文件上传。
+- **语音转写（ASR）**：默认在容器内跑**本机 CPU faster-whisper**（边际成本 ¥0、音频不出站）；如需降噪标点或卸载 CPU，可切 `VIDNOTE_ASR_PROVIDER=cloud` 启用 DashScope Paraformer 实时识别，详见 [托管 ASR 生产配置](docs/托管ASR生产配置.md)。
 - 详细接口契约、资源限额与旧 SQLite 只读迁移到 PostgreSQL（`vidnote migrate-pg`）见 [自部署上传预览](docs/自部署上传预览.md) 与 [G2 自部署 beta 验收](docs/G2自部署beta验收.md)。
 
 ---

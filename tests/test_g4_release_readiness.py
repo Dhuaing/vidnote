@@ -221,7 +221,9 @@ def test_hosted_compose_overlay_security_and_source_upload_only_gate(tmp_path) -
     assert "VIDNOTE_ASR_COST_MICROUNITS_PER_MINUTE" in worker_svc["environment"]
     assert "secrets" not in worker_svc
 
-    # Source connector gate: Hosted app exposes upload track only, no link/crawler routes
+    # Source connector gate: Hosted exposes /api/uploads and SSRF-hardened /api/links (with collection cap),
+    # while unapproved legacy scraper routes remain absent.
+    assert web_env["VIDNOTE_HOSTED_COLLECTION_MAX_VIDEOS"] == "${VIDNOTE_HOSTED_COLLECTION_MAX_VIDEOS:-10}"
     ws_id, owner_id = str(uuid4()), str(uuid4())
     engine = _stub_engine(ws_id, owner_id)
     app = web.create_app(
@@ -230,8 +232,8 @@ def test_hosted_compose_overlay_security_and_source_upload_only_gate(tmp_path) -
         hosted_auth=AuthService(engine, AuthSettings(secret_key=SECRET_V1)),
     )
     api_paths = {getattr(r, "path", "") for r in app.routes if getattr(r, "path", "").startswith("/api/")}
-    assert "/api/uploads" in api_paths
-    forbidden_substrings = ("collect", "blogger", "douyin", "connector", "link", "ingest", "crawl")
+    assert {"/api/uploads", "/api/links"} <= api_paths
+    forbidden_substrings = ("collect", "blogger", "douyin", "connector", "ingest", "crawl")
     for path in api_paths:
         assert not any(tok in path.lower() for tok in forbidden_substrings), f"unexpected route: {path}"
 

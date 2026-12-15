@@ -17,6 +17,8 @@ export interface SessionInfo {
     usage: boolean;
     delete_account?: boolean;
     submissions_paused?: boolean;
+    url_ingest?: boolean;
+    collection_max_videos?: number | null;
   };
   demo?: boolean;
 }
@@ -24,12 +26,32 @@ export interface SessionInfo {
 export interface JobItem {
   id: string;
   title?: string;
+  source_type?: 'upload' | 'url';
   status: JobStatus;
   stage: string;
   attempts: number;
   error_code: string | null;
   created_at: string;
   completed_stages: string[];
+}
+
+export type LinkIngestMode = 'single' | 'collection';
+
+export interface LinkSubmitPayload {
+  text: string;
+  mode: LinkIngestMode;
+  max_videos?: number | null;
+}
+
+export interface LinkSubmitResponse {
+  mode: LinkIngestMode;
+  job: JobItem;
+  jobs: JobItem[];
+  admitted: number;
+  total_discovered: number;
+  max_videos?: number | null;
+  skipped_by_limit?: number;
+  limit_message?: string;
 }
 
 export interface SourcePoint {
@@ -114,6 +136,7 @@ export interface VidNoteApi {
     onProgress: (p: { sent: number; total: number; percent: number }) => void,
     signal?: AbortSignal,
   ): Promise<JobItem>;
+  submitLink?(payload: LinkSubmitPayload, key: string): Promise<LinkSubmitResponse>;
   login(fields: { email: string; password: string }): Promise<SessionInfo>;
   register(fields: { email: string; password: string; invite_code: string }): Promise<{ message?: string; dev_token?: string }>;
   forgot(fields: { email: string }): Promise<{ message?: string; dev_token?: string }>;

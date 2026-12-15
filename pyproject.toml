@@ -27,6 +27,8 @@ dependencies = [
   "sqlalchemy>=2.0,<3",
   "alembic>=1.16,<2",
   "argon2-cffi>=23,<26",
+  # 多平台视频链接解析（B站/YouTube/抖音公开链接/小红书/直链等）
+  "yt-dlp>=2025.1",
 ]
 
 [project.optional-dependencies]

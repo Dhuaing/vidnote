@@ -11,7 +11,7 @@ from pathlib import Path
 import secrets
 import threading
 from urllib.parse import urlsplit
-from uuid import UUID, NAMESPACE_URL, uuid5
+from uuid import UUID, NAMESPACE_URL, uuid4, uuid5
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -28,6 +28,14 @@ from vidnote.adapters.media.private_store import MAX_UPLOAD_BYTES, TYPES, Privat
 from vidnote.account import AccountDeletionService, ConfirmationMismatch
 from vidnote.abuse import AdmissionRejected, abuse_from_environment, ensure_policy_coherence
 from vidnote.auth import AuthError, AuthRateLimited, AuthService, AuthSettings
+from vidnote.extract.url_ingest import (
+    UrlIngestRejected,
+    cookies_file_from_environment,
+    discover_collection,
+    extract_url_from_text,
+    url_ingest_policy_from_environment,
+    validate_public_url,
+)
 from vidnote.ops import OpsService, ops_policy_from_environment, ops_tokens_from_environment
 from vidnote.quota import QuotaExceeded, quota_from_environment
 from vidnote.usage import GlobalBudgetExceeded, usage_from_environment
@@ -51,17 +59,27 @@ PUBLIC_AUTH_PATHS = frozenset({
 
 
 def summary(job):
-    return {"id": job["id"], "status": job["status"], "stage": job["stage"],
-            "attempts": job["attempts"], "error_code": job["error_code"],
-            "created_at": job["created_at"].isoformat(),
-            "completed_stages": [s for s in job["progress"].get("completed_stages", [])
-                                 if s in ("extract", "knowledge")]}
+    progress = job.get("progress") or {}
+    payload = {
+        "id": job["id"], "status": job["status"], "stage": job["stage"],
+        "attempts": job["attempts"], "error_code": job["error_code"],
+        "created_at": job["created_at"].isoformat(),
+        "completed_stages": [s for s in progress.get("completed_stages", [])
+                             if s in ("fetch", "extract", "knowledge")],
+    }
+    if progress.get("title"):
+        payload["title"] = str(progress["title"])[:160]
+    if job.get("source_type") and job["source_type"] != "upload":
+        payload["source_type"] = job["source_type"]
+    return payload
 
 
 def create_app(engine, *, media_root: Path, workspace_id: str,
                origin: str = "http://127.0.0.1:8001", cleanup_interval: float = 5,
                model_provider: str = "已配置的模型服务",
-               hosted_auth: AuthService | None = None) -> FastAPI:
+               hosted_auth: AuthService | None = None,
+               url_discoverer=None,
+               url_validator=None) -> FastAPI:
     parts = urlsplit(origin.strip())
     try:
         _ = parts.port
@@ -89,6 +107,9 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         )
     ops = OpsService(engine, ops_policy_from_environment())
     ops_tokens = ops_tokens_from_environment()
+    url_policy = url_ingest_policy_from_environment()
+    discover_fn = url_discoverer or discover_collection
+    validate_url_fn = url_validator or validate_public_url
     tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)),
                         quota=quota, abuse=abuse)
     account_service = AccountDeletionService(engine, tasks.store)
@@ -214,6 +235,13 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     @app.exception_handler(UploadRejected)
     async def invalid_upload(request, exc):
         return JSONResponse({"error": {"code": "INVALID_UPLOAD", "message": str(exc)}}, status_code=422)
+
+    @app.exception_handler(UrlIngestRejected)
+    async def invalid_url_ingest(request, exc):
+        return JSONResponse(
+            {"error": {"code": exc.code, "message": str(exc), "details": exc.details}},
+            status_code=exc.status,
+        )
 
     @app.exception_handler(QuotaExceeded)
     async def quota_exceeded(request, exc):
@@ -415,6 +443,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     @app.get("/api/session")
     def local_session(request: Request):
         paused = abuse.paused()
+        is_hosted = hosted_auth is not None
+        collection_cap = url_policy.collection_cap(hosted=is_hosted) if url_policy.enabled else None
         if hosted_auth is not None:
             user = getattr(request.state, "user", None)
             if user is None:
@@ -428,6 +458,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                         "usage": quota is not None,
                         "delete_account": True,
                         "submissions_paused": paused,
+                        "url_ingest": url_policy.enabled,
+                        "collection_max_videos": collection_cap,
                     },
                 }
             token = request.state.session_token
@@ -447,11 +479,20 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                     "usage": quota is not None,
                     "delete_account": True,
                     "submissions_paused": paused,
+                    "url_ingest": url_policy.enabled,
+                    "collection_max_videos": collection_cap,
                 },
             }
         tasks.assert_available()
-        return {"csrf_token": csrf, "model_provider": model_provider,
-                "capabilities": {"submissions_paused": paused}}
+        return {
+            "csrf_token": csrf,
+            "model_provider": model_provider,
+            "capabilities": {
+                "submissions_paused": paused,
+                "url_ingest": url_policy.enabled,
+                "collection_max_videos": collection_cap,
+            },
+        }
 
     @app.get("/api/usage")
     def usage(request: Request):
@@ -514,6 +555,135 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         finally:
             stream.close()
             temporary.unlink(missing_ok=True)
+
+    @app.post("/api/links")
+    async def submit_link(request: Request):
+        if not url_policy.enabled:
+            raise HTTPException(404, "NOT_FOUND")
+        data = await _payload(request)
+        raw_text = str(data.get("text") or data.get("url") or "").strip()
+        mode = str(data.get("mode") or "single").strip().lower()
+        if mode not in ("single", "collection"):
+            raise UrlIngestRejected(
+                "采集模式仅支持 single（单条视频）或 collection（主页/合集）。",
+                code="INVALID_PARAMETERS",
+                status=422,
+            )
+
+        raw_idem = (
+            request.headers.get("idempotency-key")
+            or str(data.get("idempotency_key") or "")
+        ).strip()
+        if raw_idem:
+            try:
+                request_key = str(UUID(raw_idem))
+            except ValueError as exc:
+                raise UrlIngestRejected("幂等键格式无效。", code="INVALID_HEADERS", status=422) from exc
+        else:
+            request_key = str(uuid4())
+
+        extracted = extract_url_from_text(raw_text)
+        clean_url = await run_in_threadpool(validate_url_fn, extracted)
+
+        scoped = scoped_tasks(request)
+        await run_in_threadpool(scoped.assert_available)
+        await run_in_threadpool(abuse.ensure_open)
+        if usage_ledger_service is not None:
+            await run_in_threadpool(usage_ledger_service.ensure_budget)
+
+        is_hosted = hosted_auth is not None
+        if mode == "single":
+            host = urlsplit(clean_url).hostname or "视频链接"
+            fallback_title = str(data.get("title") or "").strip()[:160] or f"链接视频 · {host}"
+            job, created = await run_in_threadpool(
+                scoped.accept_url,
+                url=clean_url,
+                title=fallback_title,
+                mode="single",
+                request_key=request_key,
+                enforce_active_slot=True,
+            )
+            item = summary(job)
+            return JSONResponse(
+                {**item, "mode": "single", "job": item, "jobs": [item],
+                 "admitted": 1, "total_discovered": 1},
+                status_code=202 if created else 200,
+            )
+
+        # Collection / profile mode: Hosted has a strict hard cap; Self-Hosted defaults to unlimited.
+        cap = url_policy.collection_cap(hosted=is_hosted)
+        raw_max = data.get("max_videos")
+        requested_max: int | None = None
+        if raw_max is not None and str(raw_max).strip() != "":
+            try:
+                requested_max = int(raw_max)
+            except (TypeError, ValueError) as exc:
+                raise UrlIngestRejected("采集条数上限必须为正整数。", code="INVALID_PARAMETERS", status=422) from exc
+            if requested_max < 1:
+                raise UrlIngestRejected("采集条数上限必须大于 0。", code="INVALID_PARAMETERS", status=422)
+            if cap is not None and requested_max > cap:
+                raise UrlIngestRejected(
+                    f"公网托管模式单次主页/合集最多采集 {cap} 条视频。",
+                    code="COLLECTION_LIMIT_EXCEEDED",
+                    status=422,
+                    details={"max_videos": cap},
+                )
+        effective_max = requested_max if requested_max is not None else cap
+
+        entries = await run_in_threadpool(
+            discover_fn,
+            clean_url,
+            max_videos=effective_max,
+            timeout=url_policy.discover_timeout_seconds,
+            cookies_file=cookies_file_from_environment(),
+        )
+        if effective_max is not None:
+            entries = entries[:effective_max]
+
+        admitted_jobs: list[dict] = []
+        created_any = False
+        skipped_by_limit = 0
+        limit_message = ""
+        for idx, entry in enumerate(entries):
+            entry_url = str(entry.get("url") or "").strip()
+            entry_title = str(entry.get("title") or "").strip()[:160] or (
+                f"合集视频 #{idx + 1} · {urlsplit(entry_url).hostname or '链接'}"
+            )
+            child_key = f"{request_key}:{idx}"
+            try:
+                if usage_ledger_service is not None:
+                    await run_in_threadpool(usage_ledger_service.ensure_budget)
+                job, created = await run_in_threadpool(
+                    scoped.accept_url,
+                    url=entry_url,
+                    title=entry_title,
+                    mode="collection",
+                    request_key=child_key,
+                    # Hosted enforces active-job slots & all caps; self-hosted allows full queue.
+                    enforce_active_slot=is_hosted,
+                )
+            except (AdmissionRejected, QuotaExceeded, GlobalBudgetExceeded) as exc:
+                if not admitted_jobs:
+                    raise
+                skipped_by_limit = len(entries) - len(admitted_jobs)
+                limit_message = str(exc)
+                break
+            admitted_jobs.append(summary(job))
+            created_any = created_any or created
+
+        return JSONResponse(
+            {
+                "mode": "collection",
+                "job": admitted_jobs[0],
+                "jobs": admitted_jobs,
+                "admitted": len(admitted_jobs),
+                "total_discovered": len(entries),
+                "max_videos": cap,
+                "skipped_by_limit": skipped_by_limit,
+                "limit_message": limit_message,
+            },
+            status_code=202 if created_any else 200,
+        )
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: UUID, request: Request):

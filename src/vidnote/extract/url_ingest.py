@@ -1,0 +1,504 @@
+"""SSRF-safe multi-platform video URL & collection ingestion via yt-dlp.
+
+Security boundaries:
+- Only ``http://`` and ``https://`` URLs without embedded credentials are accepted.
+- Hostnames are resolved and every IP is checked against loopback, RFC1918 private,
+  link-local/cloud-metadata (169.254.0.0/16), CGNAT (100.64.0.0/10), reserved, and
+  multicast ranges (including IPv4-mapped IPv6 addresses).
+- Short-link redirects (e.g. ``v.douyin.com``, ``b23.tv``) are followed manually hop
+  by hop with the same SSRF check at every redirect target.
+- ``yt-dlp`` runs in a disposable subprocess with a minimal environment allowlist:
+  it never receives ``VIDNOTE_DATABASE_URL``, ``VIDNOTE_LLM_KEY``, ``VIDNOTE_SECRET_KEY``,
+  or ``VIDNOTE_OPS_TOKEN``.
+- Optional read-only cookie files (``VIDNOTE_YTDLP_COOKIES_FILE``) are server-owned
+  deployment config and are never accepted from API request bodies, stored in DB, or logged.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import socket
+import subprocess
+import sys
+import time
+from typing import Callable
+from urllib.parse import urljoin, urlsplit
+import urllib.error
+import urllib.request
+
+from vidnote.adapters.media.private_store import MAX_UPLOAD_BYTES
+
+_URL_IN_TEXT_RE = re.compile(r"https?://[^\s<>\"'\]）)】》]+", re.IGNORECASE)
+_TRAILING_PUNCT = ".,;:!?，。；：！？、）】》」』\"'"
+_BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".localdomain", ".internal")
+_BLOCKED_EXACT_HOSTS = frozenset({"localhost", "metadata.google.internal", "metadata"})
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+_CLEAN_SUBPROCESS_ENV = frozenset({
+    "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE",
+    "LOCALAPPDATA", "APPDATA", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
+    "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE",
+})
+
+
+class UrlIngestRejected(ValueError):
+    """Raised when a URL fails validation, SSRF checks, policy caps, or fetching."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "INVALID_URL",
+        status: int = 422,
+        details: dict | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status
+        self.details = dict(details or {})
+
+
+@dataclass(frozen=True)
+class UrlIngestPolicy:
+    enabled: bool = True
+    hosted_collection_max_videos: int = 10
+    selfhosted_collection_max_videos: int = 0  # 0 = unlimited
+    max_download_bytes: int = MAX_UPLOAD_BYTES
+    max_duration_seconds: int = 7200
+    discover_timeout_seconds: float = 45.0
+    download_timeout_seconds: float = 600.0
+
+    def collection_cap(self, *, hosted: bool) -> int | None:
+        if hosted:
+            return max(1, int(self.hosted_collection_max_videos))
+        val = int(self.selfhosted_collection_max_videos)
+        return val if val > 0 else None
+
+
+@dataclass(frozen=True)
+class DownloadedVideo:
+    path: Path
+    size_bytes: int
+    title: str
+    webpage_url: str
+
+
+def _truthy(raw: str | None, *, default: bool) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() not in ("0", "false", "no", "off")
+
+
+def _int_env(name: str, default: int, *, minimum: int = 0) -> int:
+    raw = (os.environ.get(name) or "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if val < minimum:
+        raise ValueError(f"{name} must be >= {minimum}")
+    return val
+
+
+def url_ingest_policy_from_environment() -> UrlIngestPolicy:
+    return UrlIngestPolicy(
+        enabled=_truthy(os.environ.get("VIDNOTE_URL_INGEST_ENABLED"), default=True),
+        hosted_collection_max_videos=_int_env(
+            "VIDNOTE_HOSTED_COLLECTION_MAX_VIDEOS", 10, minimum=1
+        ),
+        selfhosted_collection_max_videos=_int_env(
+            "VIDNOTE_SELFHOSTED_COLLECTION_MAX_VIDEOS", 0, minimum=0
+        ),
+        max_download_bytes=_int_env(
+            "VIDNOTE_URL_MAX_BYTES", MAX_UPLOAD_BYTES, minimum=1024 * 1024
+        ),
+        max_duration_seconds=_int_env(
+            "VIDNOTE_URL_MAX_DURATION_SECONDS", 7200, minimum=60
+        ),
+    )
+
+
+def cookies_file_from_environment() -> Path | None:
+    raw = (os.environ.get("VIDNOTE_YTDLP_COOKIES_FILE") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    return path if path.is_file() else None
+
+
+def extract_url_from_text(raw: str) -> str:
+    """Extract the first HTTP(S) URL from raw input or pasted share text (e.g. Douyin)."""
+    text = (raw or "").strip()
+    if not text:
+        raise UrlIngestRejected("请粘贴视频链接或分享文案。", code="INVALID_URL", status=422)
+    if len(text) > 4000:
+        raise UrlIngestRejected("输入内容过长，请仅粘贴视频链接或单条分享文案。", code="INVALID_URL", status=422)
+    match = _URL_IN_TEXT_RE.search(text)
+    if not match:
+        raise UrlIngestRejected(
+            "未识别到有效链接，请提供以 https:// 或 http:// 开头的视频地址。",
+            code="INVALID_URL",
+            status=422,
+        )
+    cleaned = match.group(0).rstrip(_TRAILING_PUNCT)
+    if not cleaned:
+        raise UrlIngestRejected("链接格式无效。", code="INVALID_URL", status=422)
+    return cleaned
+
+
+def _is_blocked_ip(raw_ip: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(raw_ip.split("%", 1)[0])
+    except ValueError:
+        return True
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    ):
+        return True
+    if isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT_NET:
+        return True
+    return False
+
+
+def validate_public_url(
+    url: str,
+    *,
+    resolve_dns: bool = True,
+    resolver: Callable[[str, int], list[str]] | None = None,
+) -> str:
+    """Validate URL syntax and reject loopback/private/metadata SSRF targets."""
+    cleaned = (url or "").strip()
+    if not cleaned or len(cleaned) > 2048:
+        raise UrlIngestRejected("链接长度无效。", code="INVALID_URL", status=422)
+    parts = urlsplit(cleaned)
+    scheme = parts.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise UrlIngestRejected("仅支持 http:// 或 https:// 公开视频链接。", code="INVALID_URL", status=422)
+    if parts.username is not None or parts.password is not None:
+        raise UrlIngestRejected("链接不能包含用户名或密码凭证。", code="UNSAFE_URL", status=422)
+    try:
+        port = parts.port or (443 if scheme == "https" else 80)
+    except ValueError as exc:
+        raise UrlIngestRejected("链接端口格式无效。", code="INVALID_URL", status=422) from exc
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        raise UrlIngestRejected("链接缺少有效域名。", code="INVALID_URL", status=422)
+    if host in _BLOCKED_EXACT_HOSTS or any(host.endswith(suf) for suf in _BLOCKED_HOST_SUFFIXES):
+        raise UrlIngestRejected("拒绝访问本机或内网地址。", code="UNSAFE_URL", status=422)
+
+    # Reject literal private/loopback/metadata IPs even when resolve_dns=False.
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        is_literal_ip = False
+    else:
+        is_literal_ip = True
+        if _is_blocked_ip(host):
+            raise UrlIngestRejected("拒绝访问内网或保留 IP 地址。", code="UNSAFE_URL", status=422)
+
+    if resolve_dns and not is_literal_ip:
+        try:
+            if resolver is not None:
+                ips = resolver(host, port)
+            else:
+                infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+                ips = [info[4][0] for info in infos if info[4]]
+        except OSError as exc:
+            raise UrlIngestRejected(
+                "无法解析该链接域名，请检查链接是否可公网访问。",
+                code="URL_UNREACHABLE",
+                status=422,
+            ) from exc
+        if not ips:
+            raise UrlIngestRejected("无法解析该链接域名。", code="URL_UNREACHABLE", status=422)
+        for ip in ips:
+            if _is_blocked_ip(ip):
+                raise UrlIngestRejected(
+                    "目标域名解析到了受限内网地址，已拒绝访问。",
+                    code="UNSAFE_URL",
+                    status=422,
+                )
+    return cleaned
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def resolve_safe_redirects(
+    url: str,
+    *,
+    max_hops: int = 5,
+    timeout: float = 10.0,
+    resolver: Callable[[str, int], list[str]] | None = None,
+) -> str:
+    """Follow short-link redirects manually while enforcing SSRF checks on every hop."""
+    current = validate_public_url(url, resolve_dns=True, resolver=resolver)
+    opener = urllib.request.build_opener(_NoRedirect())
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        )
+    }
+    for _ in range(max_hops):
+        req = urllib.request.Request(current, headers=headers, method="HEAD")
+        try:
+            with opener.open(req, timeout=timeout) as resp:
+                return current
+        except urllib.error.HTTPError as exc:
+            if exc.code in (301, 302, 303, 307, 308):
+                location = exc.headers.get("Location")
+                if not location:
+                    return current
+                next_url = urljoin(current, location.strip())
+                current = validate_public_url(next_url, resolve_dns=True, resolver=resolver)
+                continue
+            # Some sites reject HEAD (405/403) while yt-dlp handles GET cleanly.
+            return current
+        except Exception:
+            # Let yt-dlp attempt the already SSRF-validated URL if HEAD times out or resets.
+            return current
+    return current
+
+
+def _clean_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k.upper() in _CLEAN_SUBPROCESS_ENV}
+
+
+def _kill_proc(proc: subprocess.Popen) -> None:
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(timeout=10)
+    except Exception:
+        pass
+
+
+def _run_ytdlp(
+    args: list[str],
+    *,
+    timeout: float,
+    capture_stdout: bool = False,
+    cancel_check: Callable[[], None] | None = None,
+) -> tuple[int, str, str]:
+    cmd = [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-exec", "--no-warnings", *args]
+    proc = subprocess.Popen(
+        cmd,
+        env=_clean_env(),
+        stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        start_new_session=os.name != "nt",
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
+    deadline = time.monotonic() + timeout
+    try:
+        while proc.poll() is None:
+            if cancel_check is not None:
+                cancel_check()
+            if time.monotonic() >= deadline:
+                raise TimeoutError("yt-dlp timed out")
+            time.sleep(0.1)
+        out = proc.stdout.read() if capture_stdout and proc.stdout else ""
+        err = proc.stderr.read() if proc.stderr else ""
+        return int(proc.returncode or 0), out, err
+    finally:
+        if proc.poll() is None:
+            _kill_proc(proc)
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
+
+
+def _friendly_fetch_error(stderr: str) -> tuple[str, str]:
+    low = (stderr or "").lower()
+    if "file is larger than max-filesize" in low or "max-filesize" in low:
+        return "URL_TOO_LARGE", "目标视频超过 200MiB 大小限制"
+    if "fresh cookies" in low or "login" in low or "cookies" in low or "sign in" in low:
+        return (
+            "URL_AUTH_REQUIRED",
+            "该平台链接需要登录态才能读取；自部署可在环境变量配置只读 VIDNOTE_YTDLP_COOKIES_FILE，或下载后本地上传",
+        )
+    if "unsupported url" in low:
+        return "URL_UNSUPPORTED", "暂不支持解析该链接格式，请确认是具体视频页或下载后本地上传"
+    if "private video" in low or "unavailable" in low:
+        return "URL_UNAVAILABLE", "目标视频不可用或非公开内容"
+    return "URL_FETCH_FAILED", "链接视频读取失败，请确认链接可公开访问或下载后本地上传"
+
+
+def discover_collection(
+    url: str,
+    *,
+    max_videos: int | None = None,
+    timeout: float = 45.0,
+    cookies_file: Path | None = None,
+    resolve_redirects: bool = True,
+) -> list[dict[str, str]]:
+    """Expand a profile/playlist/collection URL into validated video entries."""
+    safe_url = (
+        resolve_safe_redirects(url, timeout=min(10.0, timeout))
+        if resolve_redirects
+        else validate_public_url(url, resolve_dns=True)
+    )
+    args = ["--flat-playlist", "--dump-single-json", "--skip-download"]
+    if max_videos is not None and max_videos > 0:
+        args += ["--playlist-end", str(int(max_videos))]
+    if cookies_file is not None and cookies_file.is_file():
+        args += ["--cookies", str(cookies_file)]
+    args.append(safe_url)
+
+    try:
+        rc, out, err = _run_ytdlp(args, timeout=timeout, capture_stdout=True)
+    except TimeoutError as exc:
+        raise UrlIngestRejected("解析合集/主页链接超时，请稍后重试或改用单条视频链接。", code="URL_TIMEOUT", status=504) from exc
+
+    if rc != 0 or not out.strip():
+        code, message = _friendly_fetch_error(err)
+        raise UrlIngestRejected(message, code=code, status=422)
+
+    try:
+        payload = json.loads(out)
+    except json.JSONDecodeError as exc:
+        raise UrlIngestRejected("未能解析出视频列表，请检查链接是否有效。", code="URL_FETCH_FAILED", status=422) from exc
+
+    raw_entries = payload.get("entries")
+    candidates: list[dict] = list(raw_entries) if isinstance(raw_entries, list) else [payload]
+
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in candidates:
+        if not isinstance(item, dict):
+            continue
+        entry_url = (
+            item.get("webpage_url")
+            or item.get("original_url")
+            or item.get("url")
+            or ""
+        )
+        entry_url = str(entry_url).strip()
+        if not entry_url:
+            continue
+        if not entry_url.startswith(("http://", "https://")):
+            continue
+        try:
+            validated = validate_public_url(entry_url, resolve_dns=False)
+        except UrlIngestRejected:
+            continue
+        if validated in seen:
+            continue
+        seen.add(validated)
+        title = str(item.get("title") or item.get("fulltitle") or "").strip()[:160]
+        results.append({"url": validated, "title": title})
+        if max_videos is not None and max_videos > 0 and len(results) >= max_videos:
+            break
+
+    if not results:
+        raise UrlIngestRejected(
+            "未在该链接下发现可读取的公开视频（部分平台主页需配置只读 Cookie 文件或粘贴单条视频链接）。",
+            code="URL_EMPTY_COLLECTION",
+            status=422,
+        )
+    return results
+
+
+def download_video_url(
+    url: str,
+    dest_dir: Path,
+    *,
+    max_bytes: int = MAX_UPLOAD_BYTES,
+    max_duration: int = 7200,
+    timeout: float = 600.0,
+    cancel_check: Callable[[], None] | None = None,
+    cookies_file: Path | None = None,
+) -> DownloadedVideo:
+    """Download one public video URL into ``dest_dir`` as a validated MP4 file."""
+    safe_url = resolve_safe_redirects(url, timeout=10.0)
+    dest_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    out_tpl = str(dest_dir / "video.%(ext)s")
+    args = [
+        "--no-playlist",
+        "--max-filesize", str(int(max_bytes)),
+        "--match-filter", f"duration <= {int(max_duration)}",
+        "-f", "bv*[ext=mp4][height<=1080]+ba[ext=m4a]/b[ext=mp4][height<=1080]/bv*[height<=1080]+ba/b",
+        "--merge-output-format", "mp4",
+        "--remux-video", "mp4",
+        "--write-info-json",
+        "-o", out_tpl,
+    ]
+    if cookies_file is not None and cookies_file.is_file():
+        args += ["--cookies", str(cookies_file)]
+    args.append(safe_url)
+
+    rc, _out, err = _run_ytdlp(args, timeout=timeout, capture_stdout=False, cancel_check=cancel_check)
+    if rc != 0:
+        code, message = _friendly_fetch_error(err)
+        raise UrlIngestRejected(message, code=code, status=422)
+
+    mp4_candidates = sorted(dest_dir.glob("video*.mp4"))
+    if not mp4_candidates:
+        # Fallback if a video skipped download due to match-filter (e.g. > 2h or > 200MiB)
+        if "does not pass filter" in (err or "").lower():
+            raise UrlIngestRejected("目标视频超过单条最长 2 小时限制。", code="URL_TOO_LONG", status=422)
+        code, message = _friendly_fetch_error(err)
+        raise UrlIngestRejected(message, code=code, status=422)
+
+    video_path = mp4_candidates[0]
+    size = video_path.stat().st_size
+    if size < 12 or size > max_bytes:
+        video_path.unlink(missing_ok=True)
+        raise UrlIngestRejected("下载视频体积超出允许范围（≤ 200MiB）。", code="URL_TOO_LARGE", status=413)
+    with video_path.open("rb") as fh:
+        header = fh.read(12)
+    if header[4:8] != b"ftyp":
+        video_path.unlink(missing_ok=True)
+        raise UrlIngestRejected("下载文件不是有效的 MP4 视频容器。", code="INVALID_MEDIA", status=422)
+
+    title = ""
+    webpage_url = safe_url
+    info_files = sorted(dest_dir.glob("video*.info.json"))
+    if info_files:
+        try:
+            meta = json.loads(info_files[0].read_text(encoding="utf-8", errors="replace"))
+            title = str(meta.get("title") or meta.get("fulltitle") or "").strip()[:160]
+            webpage_url = str(meta.get("webpage_url") or safe_url).strip()[:512]
+        except Exception:
+            pass
+        finally:
+            for info_file in info_files:
+                info_file.unlink(missing_ok=True)
+
+    return DownloadedVideo(
+        path=video_path,
+        size_bytes=size,
+        title=title,
+        webpage_url=webpage_url,
+    )
