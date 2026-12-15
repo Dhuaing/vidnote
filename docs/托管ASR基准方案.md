@@ -115,8 +115,10 @@ RPM 100。来源：[qwen3-asr-flash 模型价格](https://help.aliyun.com/zh/mod
 
 - **Hosted 默认使用本机 CPU ASR**：边际成本 0、离线、音频不出站；2 vCPU 下单 worker ≈267 音频分钟/小时，
   20 用户月额度约 9 小时/月即可跑完，容量不是瓶颈。
-- **云 ASR 作为可选加速/降噪路径**：`qwen3-asr-flash` 快 5.5–8×、长音频标点与可读性更好，
-  成本 ¥1.584/用户/月；适合噪声大或 CPU 紧张的部署。RPM 100 对邀请制 beta 足够。
+- **云 ASR 作为可选降噪/标点路径**：批式 `qwen3-asr-flash` 快 5.5–8×，但**没有时间戳**；
+  T4.1 生产适配器改用带句级时间戳的 Paraformer 实时协议（5 min 直测 extract 112 s，
+  ≈0.38× 实时，长音频受服务端流控影响并不比本机 whisper 快）。云模式收益是可读性、
+  噪声鲁棒性与 CPU 卸载，成本 ¥1.584/用户/月；适合噪声大或 CPU 紧张的部署。
 - 成本口径：`DVA_ASR_COST_MICROUNITS_PER_MINUTE=0`（本机模式，默认）；
   切到云模式时设 **13200**，T4.4 的 ASR 成本分项即为真实值。
 - **T4.1 已实现**：`DVA_ASR_PROVIDER=local|cloud`、Paraformer 实时 WebSocket 适配器
