@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { NewAnalysisPage } from '../src/pages/NewAnalysisPage';
 import { OverviewPage } from '../src/pages/OverviewPage';
 import { UsagePage } from '../src/pages/UsagePage';
@@ -84,6 +84,31 @@ describe('暂停时的新建分析入口', () => {
     render(<NewAnalysisPage session={session(false)} {...baseProps} />);
 
     expect(screen.queryByText(/平台已暂停接收新任务/)).not.toBeInTheDocument();
+  });
+
+  it('暂停时拖拽文件被忽略', () => {
+    const onChooseFile = vi.fn();
+    render(
+      <NewAnalysisPage session={session(true)} {...baseProps} onChooseFile={onChooseFile} />,
+    );
+    const zone = screen.getByText(/点击选择视频/).closest('div.dropzone');
+    expect(zone).not.toBeNull();
+    fireEvent.drop(zone as Element, {
+      dataTransfer: { files: [new File(['x'], 'a.mp4', { type: 'video/mp4' })] },
+    });
+    expect(onChooseFile).not.toHaveBeenCalled();
+  });
+
+  it('正常状态下拖拽文件会回显', () => {
+    const onChooseFile = vi.fn();
+    render(
+      <NewAnalysisPage session={session(false)} {...baseProps} onChooseFile={onChooseFile} />,
+    );
+    const zone = screen.getByText(/点击选择视频/).closest('div.dropzone');
+    fireEvent.drop(zone as Element, {
+      dataTransfer: { files: [new File(['x'], 'a.mp4', { type: 'video/mp4' })] },
+    });
+    expect(onChooseFile).toHaveBeenCalledWith(expect.any(File));
   });
 });
 

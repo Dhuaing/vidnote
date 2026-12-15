@@ -255,6 +255,9 @@ class UploadTasks:
         self.store.clear_stale_incoming()
 
     def _workspace_tasks(self, workspace_id: str) -> "UploadTasks":
+        # Bounded by the number of workspaces (invite-only beta scale); if the
+        # tenant count grows, evict idle entries or move cleanup to a dedicated
+        # maintenance job that enumerates workspaces instead of caching them.
         cached = self._hosted_cache.get(workspace_id)
         if cached is None:
             cached = UploadTasks(self.engine, self.store, workspace_id,

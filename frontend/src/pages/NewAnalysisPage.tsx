@@ -58,6 +58,7 @@ export function NewAnalysisPage({
             onDrop={(e) => {
               e.preventDefault();
               setDragging(false);
+              if (paused) return;
               const dropped = e.dataTransfer.files?.[0];
               if (dropped) onChooseFile(dropped);
             }}
