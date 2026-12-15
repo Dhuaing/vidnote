@@ -1,6 +1,7 @@
 # G2 自部署 beta 验收记录
 
-> 状态：**进行中（基础设施 + 真实 ASR/OCR 已通过；knowledge 阶段等待真实模型 Key）**
+> 状态：**已通过（2026-12-15）**——基础设施、真实 ASR/OCR、真实模型 knowledge→精读/溯源/导出、
+> 重启接管、删除零残留与旧 CLI/SQLite 回归全部实测通过。
 > 日期：2026-12-15 · 环境：Windows 11 宿主机 + Docker Desktop 29.5.3（Linux Engine）
 
 ## 一、环境与制品
@@ -12,6 +13,7 @@
 | Compose 服务 | postgres 17-alpine（1g）/ init（一次性）/ web（512m）/ worker（4g、cpus=2.0） |
 | 数据卷 | `dva_postgres_data`、`dva_private_media`、`dva_app_data`、`dva_model_cache`（空环境新建） |
 | 容器内 CPU/内存 | `cpu.max=200000 100000`（2 vCPU）、`memory.max=4294967296`（4 GiB）、`nproc=32` |
+| 模型服务 | DashScope OpenAI 兼容端点（`.../compatible-mode/v1`），`DVA_LLM_MODEL=qwen-plus`；Key 只写入本机 gitignored `.env` / 生产用 `_FILE` secret，未进入仓库、镜像或日志 |
 | 初始化结果 | `init` 退出码 0，`DVA_WORKSPACE_ID=6406d6ce-…`；`alembic_version=0004`，public schema 18 张表 |
 | 静态产物 | `GET /` 200 `text/html`；`GET /app.js` 200、306,105 B（与 `src/dva/static/upload` 同源构建） |
 | 健康检查 | `/healthz` → `{"status":"ok"}`；web/worker/postgres 均 healthy |
@@ -83,8 +85,8 @@ TTS 中文口播 + 画面内烧录中文文本，脚本 `scripts/make_g2_video.p
 | 媒体时长 | ✅ `progress.media_seconds=20`（与 20.70 s 一致） |
 | 容器峰值内存 | ✅ cgroup `memory.peak` 1.00–1.39 GiB（两次独立容器运行）；1 s 采样最大 974 MiB、均值 351 MiB（脚本 `scripts/g2_smoke.py` + `docker stats`） |
 | extract 耗时 | ✅ 约 16 s（20.7 s 视频、缓存已预热模型、2 线程） |
-| **knowledge 阶段** | ⏳ 使用占位 Key 时按预期在 knowledge 阶段失败（`JOB_FAILED`，`completed_stages=["extract"]`）；**待真实 `DVA_LLM_KEY` 后复跑并验证精读/原文溯源/导出** |
-| 重启中断接管 | ✅ extract 进行中 `docker compose restart worker`；约 60 s 租约到期后接管：`attempts 1→2`，重新抽取并在 76.6 s 完成 extract（`completed_stages=["extract"]`）；日志两次 `WORKER_STARTED` |
+| 真实模型 knowledge | ✅ 端到端 **27.1 s**（extract 15 s + knowledge ≈9 s）：`markdown_chars=320`、`points=2`、首个引句 `source_t=12.3`、导出 200 / 892 B；手册为中文「问题与解法」且每条带 V1 来源 |
+| 重启中断接管（真实 Key） | ✅ extract 中 `docker compose restart worker`；60.4 s 租约接管 `attempts 1→2`，重新抽取并在 75.5 s 进入 knowledge，**85.6 s succeeded**；`completed_stages=["extract","knowledge"]`；日志两次 `WORKER_STARTED` |
 | 删除任务零残留 | ✅ 两个任务 `DELETE` 均 204→404；`analysis_jobs/media_objects/bloggers/videos/transcripts/ocr_frames/knowledge_points/knowledge_point_sources/usage_ledger` 计数全 0；`private_media` 下文件数 0；仅保留空目录与 append-only `job_admissions`（3 行，删除不退额度/上限的设计，见 T4.3 修复） |
 | 旧 CLI/SQLite 回归 | ✅ 宿主机 `dva doctor` 全绿（Python 3.14 / ffmpeg / Chrome / SQLite 40 MB）；`dva usage` 读取既有 SQLite 账本（1398 次调用，估算 ¥7.54）。容器内 `doctor`：ffmpeg ✓、Chrome ✗（镜像不带浏览器）、SQLite `/app` 不可写 ✗——旧 CLI 本就在宿主机运行，镜像不承诺该路径 |
 | 命名卷权限 | ✅ web/worker 均以 10001 写入 `private_media`/`data`/`cache`；模型缓存落在 `dva_model_cache` |
@@ -107,24 +109,25 @@ docker compose exec -T postgres psql -U dva -d dva -tAc "select count(*) from an
 docker compose exec -T worker sh -c "find /var/lib/dva/private_media -type f | wc -l"
 ```
 
-## 四、G2 关闭条件与剩余动作
+## 四、G2 结论与复跑
 
-当前唯一阻塞：**真实模型 Key**。需要提供其一（建议 Secret 文件形式）：
+G2 验收动作全部通过：空环境启动、真实上传、真实 ASR/OCR、真实模型知识库与原文溯源、
+Markdown 导出、重启接管、删除零残留、旧 CLI/SQLite 回归。
 
-- `DVA_LLM_KEY`（DeepSeek/OpenAI 兼容，默认 `base_url=https://api.deepseek.com/v1`、`model=deepseek-flash`）；
-- 或 DashScope：`DVA_LLM_KEY` + `DVA_LLM_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1`
-  + `DVA_LLM_MODEL=qwen-plus`（若同时给 DashScope 凭证，可顺带推进 T0.4 的云 ASR 计费/质量对比）。
-
-拿到后执行：
+复跑（Key 只放本机 `.env` 或 `DVA_LLM_KEY_FILE`，勿提交）：
 
 ```powershell
-# 只改 .env 的 DVA_LLM_KEY / DVA_LLM_BASE_URL / DVA_LLM_MODEL
-docker compose up -d --force-recreate worker
+Copy-Item .env.example .env    # POSTGRES_PASSWORD、DVA_LLM_KEY、DVA_LLM_BASE_URL、DVA_LLM_MODEL
+docker compose up -d --build
 python scripts/g2_smoke.py --video data/g2/g2-sample.mp4 --base-url http://127.0.0.1:18001 --delete
+powershell -File scripts/g2_restart_test.ps1   # 期望 attempts 1→2 后 succeeded
 ```
 
-通过标志：`result` 事件出现 `markdown_chars>0`、`points>0`、`first_quote` 非空、
-导出字节数 >0；随后 G2 可勾选完成。
+通过标志：`result` 事件 `markdown_chars>0`、`points>0`、`first_quote` 非空、导出字节数 >0，
+且 `deleted` 事件后 DB/媒体均为零（append-only `job_admissions` 除外）。
+
+> 本次实测使用 DashScope 兼容端点 `qwen-plus` 跑通；生产可在 `.env` 切换任意
+> OpenAI 兼容模型（如 DeepSeek）。模型质量/费用与云 ASR 计费仍属 T0.4 / G4 的观察项，不影响 G2 的容器交付验收。
 
 ## 五、对 T0.4 / T4.1 的直接输入
 
