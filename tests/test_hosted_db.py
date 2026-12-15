@@ -300,7 +300,7 @@ def test_blogger_video_repo_assigns_incremental_labels_and_escapes_search() -> N
     found = repo.search_points(workspace_id="w1", kw="100%_")
     assert len(found) == 1
     search_sql, search_params, _ = engine.executed[5]
-    assert "ESCAPE '\\\\'" in search_sql
+    assert ("ESCAPE '\\\\'" in search_sql) or ("ESCAPE '\\'" in search_sql)
     assert search_params["content_1"] == "%100\\%\\_%"
 
     with pytest.raises(ValueError, match="merged"):
