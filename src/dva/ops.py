@@ -23,6 +23,7 @@ from sqlalchemy.engine import Engine
 from dva.adapters.db.core import analysis_jobs, auth_throttle, media_objects, usage_ledger
 from dva.adapters.db.errors import utcnow
 from dva.auth import MAX_LOGIN_ATTEMPTS, MAX_LOGIN_ATTEMPTS_PER_IP
+from dva.extract.asr_cloud import asr_cost_microunits_per_minute
 from dva.quota import MEDIA_KIND, RESERVED, SETTLED, month_start
 
 ACTIVE_STATUSES = ("queued", "running", "retrying")
@@ -80,7 +81,8 @@ def ops_policy_from_environment() -> OpsPolicy:
         media_delete_lag_warn_seconds=_int_env("DVA_OPS_MEDIA_DELETE_LAG_SECONDS", 3600),
         auth_attacks_warn=_int_env("DVA_OPS_AUTH_ATTACKS_WARN", 5),
         budget_usage_warn_ratio=_float_env("DVA_OPS_BUDGET_WARN_RATIO", 0.8),
-        asr_cost_microunits_per_minute=_int_env("DVA_ASR_COST_MICROUNITS_PER_MINUTE", 0),
+        # Cloud ASR defaults to the published unit price; local CPU defaults to 0.
+        asr_cost_microunits_per_minute=asr_cost_microunits_per_minute(),
         global_budget_microunits=_int_env("DVA_GLOBAL_BUDGET_MICROUNITS", 0),
     )
 

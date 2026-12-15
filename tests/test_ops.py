@@ -84,6 +84,18 @@ def test_policy_rejects_invalid_values() -> None:
         OpsPolicy(backlog_warn=-1)
 
 
+def test_asr_cost_defaults_follow_provider(monkeypatch) -> None:
+    for name in ("DVA_ASR_COST_MICROUNITS_PER_MINUTE", "DVA_ASR_PROVIDER"):
+        monkeypatch.delenv(name, raising=False)
+    assert ops_policy_from_environment().asr_cost_microunits_per_minute == 0
+
+    monkeypatch.setenv("DVA_ASR_PROVIDER", "cloud")
+    assert ops_policy_from_environment().asr_cost_microunits_per_minute == 13200
+
+    monkeypatch.setenv("DVA_ASR_COST_MICROUNITS_PER_MINUTE", "9000")
+    assert ops_policy_from_environment().asr_cost_microunits_per_minute == 9000
+
+
 def test_ops_token_requires_configured_strong_value(monkeypatch) -> None:
     monkeypatch.delenv("DVA_OPS_TOKEN", raising=False)
     monkeypatch.delenv("DVA_OPS_TOKEN_FILE", raising=False)

@@ -17,6 +17,8 @@ dependencies = [
   "jinja2>=3.1,<4",
   "openai>=3.40,<4",
   "faster-whisper>=1.2,<2",
+  # 云 ASR（DashScope Paraformer 实时协议）客户端；本机 ASR 路径不依赖它。
+  "websockets>=14,<16",
   "rapidocr>=3.10,<4",
   "onnxruntime>=1.31,<2",
   "opencv-python-headless>=5.0,<6",

@@ -40,6 +40,13 @@ def extract(source: Path, output: Path, config_root: Path):
         resource.setrlimit(resource.RLIMIT_FSIZE, (1024 ** 3, 1024 ** 3))
     from dva.config import load_config
     from dva.extract.asr import get_engine, transcribe
+    from dva.extract.asr_cloud import (
+        KEY_ENV,
+        CloudAsrConfig,
+        asr_provider_from_environment,
+        fallback_local_enabled,
+        transcribe_cloud,
+    )
     from dva.extract.media import find_ffmpeg
     from dva.extract.ocr_frames import run as ocr_run
 
@@ -73,9 +80,27 @@ def extract(source: Path, output: Path, config_root: Path):
     ]
     subprocess.run(command, check=True, timeout=600, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    provider = "local"
+    usage_seconds = None
     if has_audio:
-        get_engine(cfg, force_cpu=True)
-        transcript = transcribe(wav, "", cfg)
+        provider = asr_provider_from_environment()
+        if provider == "cloud":
+            try:
+                cloud = transcribe_cloud(
+                    wav,
+                    config=CloudAsrConfig.from_environment(),
+                    api_key=(os.environ.get(KEY_ENV) or "").strip(),
+                )
+                transcript, usage_seconds = cloud.transcript, cloud.usage_seconds
+            except Exception:
+                if not fallback_local_enabled():
+                    raise
+                provider = "local"
+                get_engine(cfg, force_cpu=True)
+                transcript = transcribe(wav, "", cfg)
+        else:
+            get_engine(cfg, force_cpu=True)
+            transcript = transcribe(wav, "", cfg)
     else:
         from dva.models import Transcript
         transcript = Transcript(aweme_id=source.stem, source="asr")
@@ -85,7 +110,9 @@ def extract(source: Path, output: Path, config_root: Path):
     output.write_text(json.dumps({"full_text": transcript.full_text,
                                  "segments": [s.model_dump() for s in transcript.segments],
                                  "ocr": [o.model_dump() for o in ocr],
-                                 "duration_seconds": duration},
+                                 "duration_seconds": duration,
+                                 "asr_provider": provider,
+                                 "asr_usage_seconds": usage_seconds},
                                 ensure_ascii=False), "utf-8")
 
 

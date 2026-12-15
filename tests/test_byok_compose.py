@@ -265,10 +265,10 @@ def test_compose_dockerfile_and_ignore_security_contracts() -> None:
     # Worker receives model key and drops Linux capabilities
     assert "dva_llm_key" in set(overlay["services"]["worker"]["secrets"])
 
-    # Hosted worker fixes ASR at CPU small/int8 inside the media child process.
-    # Compose must not expose DVA_ASR_* knobs that the worker would silently ignore.
+    # Hosted worker fixes the local ASR model/compute inside the media child process.
+    # Compose must not expose those two knobs; provider/cloud settings are honored.
     worker_env_keys = set((services["worker"].get("environment") or {}).keys())
-    assert not {key for key in worker_env_keys if key.startswith("DVA_ASR_")}
+    assert not {"DVA_ASR_MODEL", "DVA_ASR_COMPUTE_TYPE"} & worker_env_keys
     for svc_name in ("init", "web", "worker"):
         assert services[svc_name].get("cap_drop") == ["ALL"]
         assert "no-new-privileges:true" in services[svc_name].get("security_opt", [])

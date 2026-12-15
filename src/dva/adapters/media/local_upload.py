@@ -60,9 +60,22 @@ class LocalUploadExtractor:
         allowed = {"PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE",
                    "LOCALAPPDATA", "APPDATA", "HF_ENDPOINT", "HF_HOME", "XDG_CACHE_HOME",
                    "DVA_MEDIA_ASR_THREADS", "DVA_MEDIA_MAX_ADDRESS_SPACE_MIB",
+                   "DVA_ASR_PROVIDER", "DVA_ASR_CLOUD_MODEL", "DVA_ASR_CLOUD_WS_URL",
+                   "DVA_ASR_CLOUD_TIMEOUT_SECONDS", "DVA_ASR_CLOUD_MAX_RETRIES",
+                   "DVA_ASR_CLOUD_CHUNK_BYTES", "DVA_ASR_CLOUD_FALLBACK_LOCAL",
                    "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE"}
         env = {k: v for k, v in os.environ.items() if k.upper() in allowed}
         env.update({"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"})
+        if env.get("DVA_ASR_PROVIDER", "local").strip().lower() == "cloud":
+            # Cloud ASR needs the platform key inside the media child. The child is
+            # the same uid and lives only for this job; the key is passed via env
+            # (never written to disk or logged) and the parent keeps the only
+            # long-lived copy.
+            from dva.config import read_secret
+
+            key = read_secret("DVA_LLM_KEY")
+            if key:
+                env["DVA_ASR_CLOUD_KEY"] = key
         with tempfile.TemporaryDirectory(prefix="extract-", dir=work) as folder:
             output = Path(folder) / "extraction.json"
             proc = subprocess.Popen(

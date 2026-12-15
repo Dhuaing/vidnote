@@ -68,6 +68,9 @@ services:
       DVA_ORIGIN: http://127.0.0.1:${DVA_WEB_PORT:-8001}
       DVA_LLM_BASE_URL: ${DVA_LLM_BASE_URL:-https://api.deepseek.com/v1}
       DVA_LLM_MODEL: ${DVA_LLM_MODEL:-deepseek-flash}
+      # Only used by the Hosted ops endpoint's ASR cost split; harmless self-hosted.
+      DVA_ASR_PROVIDER: ${DVA_ASR_PROVIDER:-local}
+      DVA_ASR_COST_MICROUNITS_PER_MINUTE: ${DVA_ASR_COST_MICROUNITS_PER_MINUTE:-}
     volumes:
       - dva_private_media:/var/lib/dva/private_media
       - dva_app_data:/var/lib/dva/data
@@ -111,6 +114,13 @@ services:
       # 默认 12 GiB 留余量（RSS 仍由 mem_limit=4g 兜底）。
       DVA_MEDIA_ASR_THREADS: ${DVA_MEDIA_ASR_THREADS:-2}
       DVA_MEDIA_MAX_ADDRESS_SPACE_MIB: ${DVA_MEDIA_MAX_ADDRESS_SPACE_MIB:-12288}
+      # ASR provider: local CPU (default, no per-minute fee) or DashScope cloud.
+      DVA_ASR_PROVIDER: ${DVA_ASR_PROVIDER:-local}
+      DVA_ASR_CLOUD_MODEL: ${DVA_ASR_CLOUD_MODEL:-paraformer-realtime-v2}
+      DVA_ASR_CLOUD_WS_URL: ${DVA_ASR_CLOUD_WS_URL:-wss://dashscope.aliyuncs.com/api-ws/v1/inference}
+      DVA_ASR_CLOUD_TIMEOUT_SECONDS: ${DVA_ASR_CLOUD_TIMEOUT_SECONDS:-120}
+      DVA_ASR_CLOUD_MAX_RETRIES: ${DVA_ASR_CLOUD_MAX_RETRIES:-2}
+      DVA_ASR_CLOUD_FALLBACK_LOCAL: ${DVA_ASR_CLOUD_FALLBACK_LOCAL:-1}
     volumes:
       - dva_private_media:/var/lib/dva/private_media
       - dva_app_data:/var/lib/dva/data

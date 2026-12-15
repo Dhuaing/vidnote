@@ -18,6 +18,7 @@ from dva.adapters.media.local_upload import LocalUploadExtractor
 from dva.application.jobs import JobWorker
 from dva.application.uploads import UploadPipeline
 from dva.config import load_config, read_secret, resolve_database_url
+from dva.extract.asr_cloud import CloudAsrConfig, asr_provider_from_environment
 from dva.quota import QuotaService, quota_from_environment
 from dva.usage import UsageLedgerService, usage_from_environment
 
@@ -27,6 +28,10 @@ log = logging.getLogger(__name__)
 def build_worker(engine, *, config_root: Path, media_root: Path):
     cfg = load_config(config_root)
     artifacts = UploadArtifacts(engine)
+    provider = asr_provider_from_environment()
+    if provider == "cloud":
+        CloudAsrConfig.from_environment()  # fail fast on invalid cloud settings
+    log.info("WORKER_ASR_PROVIDER=%s", provider)
 
     def client():
         from dva.nlp.client import LLMClient
