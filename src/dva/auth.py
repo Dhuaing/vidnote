@@ -90,17 +90,26 @@ class AuthSettings:
     """Server-owned policy for hosted sessions."""
 
     secret_key: str
+    previous_secret_key: str = ""
     session_ttl_seconds: int = 7 * 24 * 3600
     reset_ttl_seconds: int = 30 * 60
     verify_ttl_seconds: int = 24 * 3600
     login_window_seconds: int = LOGIN_WINDOW_SECONDS
     max_login_attempts: int = MAX_LOGIN_ATTEMPTS
     max_login_attempts_per_ip: int = MAX_LOGIN_ATTEMPTS_PER_IP
-    dev_tokens: bool = True
+    dev_tokens: bool = False
 
     def __post_init__(self) -> None:
         if len(self.secret_key or "") < 32:
             raise ValueError("hosted auth 需要至少 32 字节的 DVA_SECRET_KEY")
+        if self.previous_secret_key and len(self.previous_secret_key) < 32:
+            raise ValueError("DVA_SECRET_KEY_PREVIOUS 至少需要 32 字节")
+
+    def csrf_keys(self) -> tuple[str, ...]:
+        """Active key first, plus optional previous key for zero-downtime rotation."""
+        if self.previous_secret_key and self.previous_secret_key != self.secret_key:
+            return (self.secret_key, self.previous_secret_key)
+        return (self.secret_key,)
 
 
 class AuthService:
@@ -269,7 +278,3 @@ class AuthService:
     def _record_failures(self, buckets: list[tuple[str, int]], now: datetime) -> None:
         for bucket, _limit in buckets:
             self.throttle.bump(bucket, window_seconds=self.settings.login_window_seconds, now=now)
-
-
-def settings_from_environment(secret_key: str, *, dev_tokens: bool = True) -> AuthSettings:
-    return AuthSettings(secret_key=secret_key, dev_tokens=dev_tokens)

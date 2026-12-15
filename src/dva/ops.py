@@ -87,23 +87,40 @@ def ops_policy_from_environment() -> OpsPolicy:
     )
 
 
+def _read_ops_token(env_name: str) -> str:
+    from dva.config import read_secret
+
+    try:
+        token = (read_secret(env_name) or "").strip()
+    except RuntimeError as exc:
+        raise ValueError(f"{env_name} 配置无效") from exc
+    if not token:
+        return ""
+    if len(token) < TOKEN_MIN_LENGTH:
+        raise ValueError(f"{env_name} must be at least {TOKEN_MIN_LENGTH} characters")
+    return token
+
+
 def ops_token_from_environment() -> str:
-    """Read the ops token from env or a Docker secret, failing fast if malformed.
+    """Read the active ops token from env or a Docker secret, failing fast if malformed.
 
     An absent token keeps the endpoint disabled (404). A configured but too-short
     token is a deployment error, not something to silently ignore.
     """
-    from dva.config import read_secret
+    return _read_ops_token("DVA_OPS_TOKEN")
 
-    try:
-        token = (read_secret("DVA_OPS_TOKEN") or "").strip()
-    except RuntimeError as exc:
-        raise ValueError("DVA_OPS_TOKEN 配置无效") from exc
-    if not token:
-        return ""
-    if len(token) < TOKEN_MIN_LENGTH:
-        raise ValueError(f"DVA_OPS_TOKEN must be at least {TOKEN_MIN_LENGTH} characters")
-    return token
+
+def ops_tokens_from_environment() -> tuple[str, ...]:
+    """Return active + optional previous ops token for zero-downtime rotation."""
+    active = _read_ops_token("DVA_OPS_TOKEN")
+    previous = _read_ops_token("DVA_OPS_TOKEN_PREVIOUS")
+    if previous and not active:
+        raise ValueError("DVA_OPS_TOKEN_PREVIOUS requires active DVA_OPS_TOKEN")
+    if not active:
+        return ()
+    if previous and previous != active:
+        return (active, previous)
+    return (active,)
 
 
 def _int_env(name: str, default: int) -> int:

@@ -28,7 +28,7 @@ from dva.adapters.media.private_store import MAX_UPLOAD_BYTES, TYPES, PrivateMed
 from dva.account import AccountDeletionService, ConfirmationMismatch
 from dva.abuse import AdmissionRejected, abuse_from_environment, ensure_policy_coherence
 from dva.auth import AuthError, AuthRateLimited, AuthService, AuthSettings
-from dva.ops import OpsService, ops_policy_from_environment, ops_token_from_environment
+from dva.ops import OpsService, ops_policy_from_environment, ops_tokens_from_environment
 from dva.quota import QuotaExceeded, quota_from_environment
 from dva.usage import GlobalBudgetExceeded, usage_from_environment
 from dva.security import constant_time_equals, csrf_token
@@ -62,10 +62,22 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                origin: str = "http://127.0.0.1:8001", cleanup_interval: float = 5,
                model_provider: str = "已配置的模型服务",
                hosted_auth: AuthService | None = None) -> FastAPI:
-    parts = urlsplit(origin)
-    if (parts.hostname not in ("127.0.0.1", "localhost") or parts.scheme not in ("http", "https")
-            or parts.path or parts.query or parts.fragment or parts.username is not None):
-        raise ValueError("local upload API requires an exact loopback origin")
+    parts = urlsplit(origin.strip())
+    try:
+        _ = parts.port
+    except ValueError as exc:
+        raise ValueError("origin contains an invalid port") from exc
+    is_loopback = parts.hostname in ("127.0.0.1", "localhost")
+    has_bad_parts = bool(parts.path or parts.query or parts.fragment or parts.username is not None or not parts.hostname)
+    if hosted_auth is None:
+        if not is_loopback or parts.scheme not in ("http", "https") or has_bad_parts:
+            raise ValueError("local upload API requires an exact loopback origin")
+    else:
+        if has_bad_parts or parts.scheme not in ("http", "https") or (not is_loopback and parts.scheme != "https"):
+            raise ValueError("hosted origin must be https://<host> or a loopback origin")
+        if not is_loopback and hosted_auth.settings.dev_tokens:
+            raise ValueError("dev_tokens must be disabled on non-loopback hosted origins")
+    origin = f"{parts.scheme.lower()}://{parts.netloc.lower()}"
     quota = quota_from_environment(engine)
     usage_ledger_service = usage_from_environment(engine)
     abuse = abuse_from_environment(engine)
@@ -76,7 +88,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             max_active_jobs=abuse.policy.max_active_jobs,
         )
     ops = OpsService(engine, ops_policy_from_environment())
-    ops_token = ops_token_from_environment()
+    ops_tokens = ops_tokens_from_environment()
     tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)),
                         quota=quota, abuse=abuse)
     account_service = AccountDeletionService(engine, tasks.store)
@@ -160,11 +172,14 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                 if request.method not in ("GET", "HEAD", "OPTIONS"):
                     if incoming_origin != origin:
                         return reject(403, "INVALID_ORIGIN", "请求来源无效")
-                    if not public and not constant_time_equals(
-                        request.headers.get("x-csrf-token", ""),
-                        csrf_token(hosted_auth.settings.secret_key, token),
-                    ):
-                        return reject(403, "CSRF_REJECTED", "请求校验失败，请刷新页面")
+                    if not public:
+                        header_csrf = request.headers.get("x-csrf-token", "")
+                        csrf_ok = False
+                        for key in hosted_auth.settings.csrf_keys():
+                            if constant_time_equals(header_csrf, csrf_token(key, token)):
+                                csrf_ok = True
+                        if not csrf_ok:
+                            return reject(403, "CSRF_REJECTED", "请求校验失败，请刷新页面")
             else:
                 if not secrets.compare_digest(request.cookies.get(COOKIE, "").encode(), session.encode()):
                     return reject(401, "SESSION_REQUIRED", "请刷新本地页面后重试")
@@ -180,6 +195,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
             "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
         })
+        if hosted_auth is not None and not is_loopback and parts.scheme == "https":
+            response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
     @app.exception_handler(NotFoundError)
@@ -377,9 +394,14 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         @app.get("/api/ops/status")
         def ops_status(request: Request):
             """Aggregate operational metrics for monitoring; token-gated, no PII."""
-            if not ops_token:
+            if not ops_tokens:
                 raise HTTPException(404, "NOT_FOUND")
-            if not constant_time_equals(request.headers.get("x-ops-token", ""), ops_token):
+            incoming = request.headers.get("x-ops-token", "")
+            authorized = False
+            for candidate in ops_tokens:
+                if constant_time_equals(incoming, candidate):
+                    authorized = True
+            if not authorized:
                 return JSONResponse(
                     {"error": {"code": "OPS_UNAUTHORIZED", "message": "监控访问未授权"}},
                     status_code=401,
@@ -570,16 +592,26 @@ def resolve_local_workspace_id(engine) -> str:
     return workspace_id
 
 
-def probe_health(*, port: int, origin: str, timeout: float = 5.0) -> int:
+def probe_health(*, port: int, origin: str, timeout: float = 5.0, allow_public_https: bool = False) -> int:
     import json
     import urllib.request
 
-    parts = urlsplit(origin)
-    if parts.hostname not in ("127.0.0.1", "localhost") or not parts.netloc:
+    parts = urlsplit(origin.strip())
+    try:
+        _ = parts.port
+    except ValueError:
+        return 1
+    is_loopback = parts.hostname in ("127.0.0.1", "localhost")
+    if not parts.netloc or parts.path or parts.query or parts.fragment or parts.username is not None:
+        return 1
+    if not is_loopback:
+        if not allow_public_https or parts.scheme != "https":
+            return 1
+    elif parts.scheme not in ("http", "https"):
         return 1
     req = urllib.request.Request(
         f"http://127.0.0.1:{int(port)}/healthz",
-        headers={"Host": parts.netloc},
+        headers={"Host": parts.netloc.lower()},
         method="GET",
     )
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -616,17 +648,20 @@ def main(argv=None):
                          help="print operational metrics and alerts as JSON (exit 3 on alerts)")
     parser.add_argument("--invite-uses", type=int, default=1,
                         help="how many accounts a new invite code may create (default 1)")
+    parser.add_argument("--actor", default="cli",
+                        help="audit actor recorded by --pause/--resume (default cli)")
     args = parser.parse_args(argv)
     origin = args.origin or os.environ.get("DVA_ORIGIN", "").strip() or f"http://127.0.0.1:{args.port}"
+    hosted_enabled = os.environ.get("DVA_HOSTED_ACCOUNTS", "").strip().lower() in ("1", "true", "yes")
     if args.healthcheck:
-        return probe_health(port=args.port, origin=origin)
+        return probe_health(port=args.port, origin=origin, allow_public_https=hosted_enabled)
     if args.host not in ("127.0.0.1", "0.0.0.0"):
         log.error("UPLOAD_SERVER_STARTUP_FAILED: unsupported bind host")
         return 1
     engine = None
     try:
         from sqlalchemy.engine import make_url
-        from dva.config import load_config, resolve_database_url
+        from dva.config import load_config, read_secret, resolve_database_url
 
         url = resolve_database_url()
         if not url:
@@ -634,19 +669,6 @@ def main(argv=None):
         options = str(make_url(url).query.get("options", "")) + " -cstatement_timeout=10000"
         engine = make_postgres_engine(url, pool_pre_ping=True, hide_parameters=True,
                                       connect_args={"connect_timeout": 10, "options": options})
-        hosted = None
-        if os.environ.get("DVA_HOSTED_ACCOUNTS", "").strip().lower() in ("1", "true", "yes"):
-            secret = (os.environ.get("DVA_SECRET_KEY") or "").strip()
-            if len(secret) < 32:
-                raise RuntimeError("DVA_HOSTED_ACCOUNTS requires DVA_SECRET_KEY (>= 32 chars)")
-            hosted = AuthService(
-                engine,
-                AuthSettings(
-                    secret_key=secret,
-                    session_ttl_seconds=int(os.environ.get("DVA_SESSION_TTL_SECONDS", "604800")),
-                    dev_tokens=os.environ.get("DVA_AUTH_DEV_TOKENS", "1").strip() != "0",
-                ),
-            )
         if args.init:
             print(f"DVA_WORKSPACE_ID={initialize(engine)}")
             return 0
@@ -654,6 +676,24 @@ def main(argv=None):
             report = OpsService(engine, ops_policy_from_environment()).report()
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return 3 if report["alerts"] else 0
+        hosted = None
+        if hosted_enabled:
+            secret = read_secret("DVA_SECRET_KEY")
+            if len(secret) < 32:
+                raise RuntimeError("DVA_HOSTED_ACCOUNTS requires DVA_SECRET_KEY (>= 32 chars)")
+            previous_secret = read_secret("DVA_SECRET_KEY_PREVIOUS")
+            origin_is_loopback = urlsplit(origin.strip()).hostname in ("127.0.0.1", "localhost")
+            raw_dev_tokens = (os.environ.get("DVA_AUTH_DEV_TOKENS") or "").strip()
+            dev_tokens = (raw_dev_tokens != "0") if raw_dev_tokens else origin_is_loopback
+            hosted = AuthService(
+                engine,
+                AuthSettings(
+                    secret_key=secret,
+                    previous_secret_key=previous_secret,
+                    session_ttl_seconds=int(os.environ.get("DVA_SESSION_TTL_SECONDS", "604800")),
+                    dev_tokens=dev_tokens,
+                ),
+            )
         if args.create_invite is not None:
             if hosted is None:
                 raise RuntimeError("--create-invite requires DVA_HOSTED_ACCOUNTS=1")
@@ -666,11 +706,12 @@ def main(argv=None):
             if hosted is None:
                 raise RuntimeError("abuse controls require DVA_HOSTED_ACCOUNTS=1")
             guard = abuse_from_environment(engine)
+            actor = (args.actor or "").strip() or "cli"
             if args.pause:
-                guard.set_paused(True, actor="cli")
+                guard.set_paused(True, actor=actor)
                 print("DVA_SUBMISSIONS_PAUSED=1")
             elif args.resume:
-                guard.set_paused(False, actor="cli")
+                guard.set_paused(False, actor=actor)
                 print("DVA_SUBMISSIONS_PAUSED=0")
             else:
                 policy = guard.policy
