@@ -152,3 +152,35 @@ describe('App 轮询韧性', () => {
     vi.useRealTimers();
   });
 });
+
+describe('在线交互体验模式', () => {
+  it('书房切换不同示例笔记时展示各自独立正文与时间戳依据', async () => {
+    window.location.hash = '#/library';
+    render(<App />);
+
+    await screen.findByRole('heading', { level: 1, name: /把问题解决过程，变成可以复用的经验/ });
+
+    const secondBook = await screen.findByRole('link', { name: /把客户反馈整理成改进动作/ });
+    fireEvent.click(secondBook);
+
+    await screen.findByRole('heading', { level: 1, name: /把客户反馈整理成可落地的改进动作/ });
+    const sourceBtn = screen.getByRole('button', { name: /原文依据/ });
+    fireEvent.click(sourceBtn);
+    expect(await screen.findByText(/00:42/)).toBeInTheDocument();
+  });
+
+  it('首页一键试传内置示例视频可走完模拟提交并跳转任务详情', async () => {
+    window.location.hash = '#/overview';
+    render(<App />);
+
+    const sampleBtn = await screen.findByRole('button', { name: /一键试传示例视频/ });
+    fireEvent.click(sampleBtn);
+
+    await waitFor(() => {
+      expect(window.location.hash).toMatch(/^#\/tasks\/.+/);
+    });
+    expect(
+      await screen.findByRole('heading', { level: 2, name: /产品演示-高效复盘工作流/ }),
+    ).toBeInTheDocument();
+  });
+});

@@ -50,9 +50,11 @@ jobs:
         working-directory: frontend
         run: npm test
 
-      - name: 类型检查与构建
+      - name: 类型检查与构建（生产包 + 静态体验包）
         working-directory: frontend
-        run: npm run build
+        run: |
+          npm run build
+          npm run build:demo
 
       # 前端源码与提交到 src/dva/static/upload 的产物必须同步，防止服务端托管旧包。
       # diff 覆盖已跟踪文件的改动；status 额外覆盖 build 新增却未被提交的产物

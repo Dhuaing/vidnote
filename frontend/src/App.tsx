@@ -9,7 +9,7 @@ import { useJobs } from './hooks/useJobs';
 import { usePreferences } from './hooks/usePreferences';
 import { useUpload } from './hooks/useUpload';
 import { HttpApi } from './lib/api';
-import { DemoApi } from './lib/demo';
+import { DemoApi, createDemoSampleFile } from './lib/demo';
 import { isActiveJob } from './lib/format';
 import type { DvaApi, SessionInfo } from './lib/types';
 import { AuthPage } from './pages/AuthPage';
@@ -34,7 +34,14 @@ const ROUTE_TITLES: Record<string, string> = {
 const AUTH_ROUTES = new Set(['login', 'register', 'forgot', 'reset', 'verify']);
 
 export function App() {
-  const demo = useMemo(() => new URLSearchParams(window.location.search).get('demo') === '1', []);
+  const standaloneDemo =
+    typeof __DVA_STANDALONE_DEMO__ !== 'undefined' && __DVA_STANDALONE_DEMO__;
+  const repoUrl =
+    typeof __DVA_REPO_URL__ !== 'undefined' && __DVA_REPO_URL__ ? __DVA_REPO_URL__ : '';
+  const demo = useMemo(
+    () => standaloneDemo || new URLSearchParams(window.location.search).get('demo') === '1',
+    [standaloneDemo],
+  );
   const api: DvaApi = useMemo(() => (demo ? new DemoApi() : new HttpApi()), [demo]);
 
   const [session, setSession] = useState<SessionInfo | null>(null);
@@ -269,8 +276,10 @@ export function App() {
         uploadBusy={uploadBusy}
         upload={upload}
         paused={Boolean(session.capabilities.submissions_paused)}
+        demo={demo}
         onChooseFile={handleChooseFile}
         onStartUpload={() => void handleStartUpload()}
+        onTrySampleUpload={() => void handleStartUpload(createDemoSampleFile())}
         onStopUpload={abortUpload}
       />
     );
@@ -282,8 +291,10 @@ export function App() {
         fileProblem={fileProblem}
         uploadBusy={uploadBusy}
         upload={upload}
+        demo={demo}
         onChooseFile={handleChooseFile}
         onStartUpload={() => void handleStartUpload()}
+        onTrySampleUpload={() => void handleStartUpload(createDemoSampleFile())}
         onStopUpload={abortUpload}
       />
     );
@@ -372,9 +383,23 @@ export function App() {
       </a>
 
       <div id="demo-banner" className="demo-banner" hidden={!demo}>
-        <strong>交互演示</strong>
-        <span>示例数据，不会上传文件、调用模型或修改真实任务。</span>
-        <a href="/">退出演示</a>
+        <strong>{standaloneDemo ? '在线体验版' : '交互演示'}</strong>
+        <span>
+          {standaloneDemo
+            ? '内置示例数据，纯浏览器运行（不联网、不上传真实文件）；完整视频分析请 Docker 自部署。'
+            : '示例数据，不会上传文件、调用模型或修改真实任务。'}
+        </span>
+        {standaloneDemo ? (
+          repoUrl ? (
+            <a href={repoUrl} target="_blank" rel="noreferrer noopener">
+              GitHub 自部署 ↗
+            </a>
+          ) : (
+            <a href="#/new">体验模拟上传</a>
+          )
+        ) : (
+          <a href="/">退出演示</a>
+        )}
       </div>
 
       <TopBar

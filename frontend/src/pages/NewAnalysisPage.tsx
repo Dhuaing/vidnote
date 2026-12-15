@@ -10,8 +10,10 @@ interface NewAnalysisPageProps {
   fileProblem: string;
   uploadBusy: boolean;
   upload: UploadProgress;
+  demo?: boolean;
   onChooseFile: (file: File | null) => void;
   onStartUpload: () => void;
+  onTrySampleUpload?: () => void;
   onStopUpload: () => void;
 }
 
@@ -21,8 +23,10 @@ export function NewAnalysisPage({
   fileProblem,
   uploadBusy,
   upload,
+  demo = false,
   onChooseFile,
   onStartUpload,
+  onTrySampleUpload,
   onStopUpload,
 }: NewAnalysisPageProps) {
   const [dragging, setDragging] = useState(false);
@@ -104,6 +108,12 @@ export function NewAnalysisPage({
           >
             {uploadBusy ? '正在传输视频…' : '开始分析'}
           </button>
+
+          {demo && onTrySampleUpload && !uploadBusy && !paused && (
+            <button type="button" className="button quiet" onClick={onTrySampleUpload}>
+              没有本地视频？一键试传示例视频
+            </button>
+          )}
 
           {uploadBusy && (
             <div className="transfer">

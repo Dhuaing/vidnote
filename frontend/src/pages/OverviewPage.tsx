@@ -12,8 +12,10 @@ interface OverviewPageProps {
   uploadBusy: boolean;
   upload: UploadProgress;
   paused: boolean;
+  demo?: boolean;
   onChooseFile: (file: File | null) => void;
   onStartUpload: () => void;
+  onTrySampleUpload?: () => void;
   onStopUpload: () => void;
 }
 
@@ -25,8 +27,10 @@ export function OverviewPage({
   uploadBusy,
   upload,
   paused,
+  demo = false,
   onChooseFile,
   onStartUpload,
+  onTrySampleUpload,
   onStopUpload,
 }: OverviewPageProps) {
   const [dragging, setDragging] = useState(false);
@@ -187,15 +191,25 @@ export function OverviewPage({
                 </div>
                 <progress max={100} value={upload.percent} />
               </div>
+            ) : file ? (
+              <button
+                type="button"
+                className="button primary pill full-width"
+                disabled={!canStart}
+                onClick={onStartUpload}
+              >
+                开始分析这段视频
+              </button>
             ) : (
-              file && (
+              demo &&
+              onTrySampleUpload &&
+              !paused && (
                 <button
                   type="button"
-                  className="button primary pill full-width"
-                  disabled={!canStart}
-                  onClick={onStartUpload}
+                  className="button quiet pill full-width"
+                  onClick={onTrySampleUpload}
                 >
-                  开始分析这段视频
+                  没有本地视频？一键试传示例视频
                 </button>
               )
             )}
