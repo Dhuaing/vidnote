@@ -1,156 +1,154 @@
-# 抖音博主视频分析工具（dva）
+# DVA · 视频经验知识库
 
-> 产品方向已扩展为**自部署 Web 上传版（PostgreSQL + Worker + BYOK Docker Compose）**与**本地 CLI/SQLite 模式**并行，并向邀请制托管多用户版演进；目标架构、实施顺序和已冻结决策见 [托管产品架构方案](docs/托管产品架构方案-v0.1.md)、[托管产品实施任务板](docs/托管产品实施任务板.md) 和 [决策建议](docs/托管产品决策建议-v0.1.md)。
+把经验类视频转化为**可核验、可检索、可导出的结构化知识手册**。
 
-输入博主主页链接，自动采集其全部公开视频，提取内容（字幕/语音转写/画面 OCR），
-用大模型逐条结构化总结，并可将一位博主的全部内容合成为一本流程化学习手册。
+DVA 提供三种渐进式使用形态，共享同一套提取与知识提炼内核：
 
-> 仅限个人学习研究使用，请勿二次分发采集内容；请遵守目标平台服务条款，
-> 频控参数保持默认（人手速级），不要压低。
+1. **自部署 Web 上传版（推荐，Docker Compose + BYOK）**：浏览器上传单段 MP4 / MOV，后台独立 Worker 自动完成语音转写（本机 CPU Whisper 或可选云端 Paraformer）、关键帧 OCR 与大模型结构化归纳，每一条结论均附原始引句与时间戳，可随时对照核验或导出 Markdown。
+2. **零成本在线交互体验站（GitHub Pages / Cloudflare Pages）**：纯前端静态体验包，开箱体验工作台、书房精读一体化视图、按需滑出原文溯源、`Ctrl+K` 全局检索、5 套纯 CSS 配色与一键模拟上传，无需服务器或 API Key。
+3. **邀请制托管多用户版（Hosted Beta）**：在自部署基础上叠加 `compose.hosted.yaml`，提供邀请注册、多租户工作区隔离、每用户月/日媒体额度、全站月度预算熔断、运维监控 `/api/ops/status` 与零停机密钥轮换；同时完整保留原有本地 **CLI / SQLite 模式**。
 
-## 架构
+> 合规提示：仅限个人学习研究与自有素材整理；请勿二次分发第三方采集内容，遵守目标平台服务条款。
 
+---
+
+## 在线体验（GitHub Pages 一键发布）
+
+本仓库已内置纯前端静态体验构建脚本与自动部署工作流 [`.github/workflows/pages-demo.yml`](.github/workflows/pages-demo.yml)：
+
+- **本地预览静态体验站**：
+  ```bash
+  npm --prefix frontend ci
+  npm --prefix frontend run build:demo
+  npm --prefix frontend run preview:demo
+  ```
+- **发布到 GitHub Pages（¥0/月，免备案、自带 HTTPS）**：
+  1. 在 GitHub 仓库进入 **Settings → Pages → Build and deployment → Source**，选择 **GitHub Actions**；
+  2. 推送到 `main` 分支（或在 **Actions → Deploy Interactive Demo** 手动点击 **Run workflow**）；
+  3. 约 1 分钟后即可获得公网体验链接：`https://<你的用户名>.github.io/<仓库名>/`（把该链接贴到本仓库 About 与 README 顶部即可）。
+  - 也可直接将 `frontend/dist-demo` 托管到 Cloudflare Pages（构建目录 `frontend`，命令 `npm run build:demo`，输出目录 `dist-demo`）。
+
+---
+
+## 快速开始：Docker Compose 自部署（BYOK，3 步启动）
+
+适合希望在自己电脑或服务器上**私有分析真实视频**的场景：
+- `web` 容器仅绑定本机回环 `127.0.0.1`，不持有任何模型 API Key；
+- 只有 `worker` 读取你的模型 Key（支持 DeepSeek、DashScope / 通义千问等任意 OpenAI 兼容接口），Key 不进数据库、镜像、日志或前端；
+- 原始上传视频保存在私有隔离卷并按 TTL 自动清理，不对外暴露。
+
+### 方式一：使用 `.env`（最简）
+
+```bash
+# Linux / macOS
+cp .env.example .env
+# 编辑 .env，设置随机 POSTGRES_PASSWORD 与自己的 DVA_LLM_KEY（及 DVA_LLM_BASE_URL / DVA_LLM_MODEL）
+docker compose up -d --build
 ```
-dva run "博主主页/sec_uid"
-  ├─ discover    Playwright 拦截博主主页自身 API 请求 → 视频列表落库
-  ├─ extract     三段状态机（task_state 幂等推进，中断无损续跑）
-  │    captions  detail → cla_info 字幕接口（命中即零网络结束）
-  │    asr       无字幕 → ffmpeg 读流(仅音频) → faster-whisper 转写
-  │    ocr       fps 抽帧 → RapidOCR → pHash 去重合并；图集帖(aweme_type=68)直接下载原图 OCR
-  ├─ summarize   逐条 LLM 结构化摘要（DeepSeek 等 OpenAI 兼容接口）
-  └─ learn       map-reduce 合成学习手册（学习者视角：全科材料按章节组织，条目带视频来源）
-```
-
-CLI 是薄壳，核心逻辑在 `src/dva/` 各模块，可直接 import 作库用。
-
-托管改造已加入 PostgreSQL repository、SQLite 导入工具和独立 Worker（`python -m dva.worker`），
-支持租约、重试、取消与单视频后台分析。Worker 的安装、私有媒体输入契约和验收记录见
-[数据库与任务执行验收](docs/数据库与任务执行验收.md)。新增 PostgreSQL 上传页面由 `python -m dva.web` 启动，
-支持上传、进度、笔记/来源、导出、取消和删除；启动方式见 [自部署上传预览](docs/自部署上传预览.md)。
-`dva serve` 仍使用原来的 SQLite/线程任务页面；Web 上传版（`dva.web` + `dva.worker`）已提供 Compose 编排与 BYOK 密钥隔离。
-
-## 自部署 Web 版（Docker Compose + BYOK）
-
-适用于希望通过浏览器上传 MP4/MOV 视频、后台异步提取并阅读可溯源学习笔记的自部署场景（`web` 仅绑定本机回环 `127.0.0.1`，模型 API Key 仅注入 `worker`，不进入数据库、日志或前端）：
 
 ```powershell
-# 方式一：使用 .env（.env 已 gitignore）
+# Windows PowerShell
 Copy-Item .env.example .env
 # 编辑 .env，设置随机 POSTGRES_PASSWORD 与自己的 DVA_LLM_KEY
 docker compose up -d --build
+```
 
-# 方式二：使用文件级 Docker Secrets（不把密钥放入环境变量）
-New-Item -ItemType Directory -Force secrets | Out-Null
-# 将数据库密码与模型 Key 分别写入 secrets/postgres_password.txt、secrets/dva_llm_key.txt
+### 方式二：使用文件级 Docker Secrets（生产推荐，环境变量不出现密钥）
+
+```bash
+mkdir -p secrets && chmod 700 secrets
+# 分别写入随机数据库密码和模型 API Key（chmod 600）
+# secrets/postgres_password.txt
+# secrets/dva_llm_key.txt
 docker compose -f compose.yaml -f compose.secrets.yaml up -d --build
 ```
 
-启动后在浏览器访问 **http://127.0.0.1:8001**（演示模式无需数据库/模型 Key，可打开 `?demo=1#/overview`）。详细接口、安全边界、删除/TTL 策略及从旧 SQLite 只读迁移到 PostgreSQL（`dva migrate-pg`）见 [自部署上传预览](docs/自部署上传预览.md)。
+启动后访问 **http://127.0.0.1:8001**（默认端口可通过 `DVA_WEB_PORT` 修改；也可在任意本地实例后拼 `?demo=1#/overview` 进入交互演示模式）。
 
-前端源码位于 `frontend/`（Vite + React 19 + TypeScript），修改前端后执行：
+- 语音转写（ASR）默认在容器内跑**本机 CPU faster-whisper**（边际成本 ¥0、音频不出站）；如需降噪标点或卸载 CPU，可切 `DVA_ASR_PROVIDER=cloud` 启用 DashScope Paraformer 实时识别，详见 [托管 ASR 生产配置](docs/托管ASR生产配置.md)。
+- 详细接口契约、资源限额与旧 SQLite 只读迁移到 PostgreSQL（`dva migrate-pg`）见 [自部署上传预览](docs/自部署上传预览.md) 与 [G2 自部署 beta 验收](docs/G2自部署beta验收.md)。
 
-```powershell
-npm --prefix frontend install
-npm --prefix frontend run build   # 构建产出直接写入 src/dva/static/upload/
+---
+
+## 邀请制公网托管模式（Hosted Beta）
+
+如需部署面向小范围受邀用户的公网 HTTPS 多用户站点，在 `compose.yaml + compose.secrets.yaml` 之上叠加 `compose.hosted.yaml`（前置 TLS 反向代理如 Caddy / Nginx）：
+
+```bash
+# 准备 secrets/{postgres_password,dva_llm_key,dva_secret_key,dva_ops_token}.txt
+DVA_ORIGIN=https://dva.example.com \
+  docker compose -f compose.yaml -f compose.secrets.yaml -f compose.hosted.yaml up -d
+
+# 签发邀请码（可指定单码可用人数）
+docker compose -f compose.yaml -f compose.secrets.yaml -f compose.hosted.yaml exec web \
+  python -m dva.web --create-invite "首批内测" --invite-uses 5
 ```
 
-## 安装（本地 CLI / SQLite 模式）
+完整部署清单、备份与恢复 SOP、删除 SLA、零停机双查密钥轮换、预算熔断与运维命令见 [G4 邀请制发布验收与运维手册](docs/G4邀请制发布验收与运维手册.md)。
+
+---
+
+## 系统架构
+
+```text
+Browser SPA (React 19 + TypeScript, 严格 CSP 无外链/内联样式)
+    │  HttpOnly/SameSite=Strict Cookie + CSRF + Origin/Host 校验
+    ▼
+dva.web (FastAPI, 非特权 uid 10001, 不持有模型 Key)
+    │  流式校验 MP4/MOV + 配额预留 + 私有隔离落盘
+    ▼
+PostgreSQL 17 (Alembic 版本化迁移, 租户复合外键, SKIP LOCKED 队列)
+    ▲
+    │  租约认领 / 心跳续租 / 崩溃自动接管
+dva.worker (独立进程, 媒体解析在受限子进程内运行)
+    ├─ Extract: FFmpeg 抽音/抽帧 → 本机 Whisper 或云端 Paraformer ASR + RapidOCR
+    └─ Knowledge: OpenAI 兼容 LLM 结构化提炼 + 原文时间戳溯源 + 不可变用量账本
+```
+
+---
+
+## 本地 CLI / SQLite 模式（兼容保留）
+
+除 Web 上传版外，原本地 CLI 流水线继续保留并独立维护，适合本机命令行使用：
 
 ```powershell
-# Python 3.12+（开发用 3.14）
 python -m venv .venv
 .venv\Scripts\pip install -e ".[dev]"
 .venv\Scripts\playwright install chrome   # 或复用本机 Chrome
+.venv\Scripts\dva.exe doctor              # 检查 ffmpeg / Chrome / LLM 配置
 ```
-
-依赖检查（ffmpeg / Chrome / LLM key 一并体检）：
 
 ```powershell
-.venv\Scripts\dva.exe doctor
+dva login                                        # 首次扫码登录（会话保存在 data/browser_profile）
+dva discover "https://www.douyin.com/user/..."   # 采集公开视频列表（人手速频控，不逆向签名）
+dva extract "<sec_uid>" --steps "captions,asr,ocr"
+$env:DVA_LLM_KEY = "sk-..."
+dva summarize "<sec_uid>"
+dva learn "<sec_uid>"                            # 合成学习手册 Markdown（带来源标注）
 ```
 
-## 使用
+> 本地 CLI 仅拦截浏览器自身 API 请求，不逆向、不破解任何加密算法；详细配置（`data/config.toml`、频控参数、增量续跑与 SQLite 数据布局）见 [实现文档](docs/实现文档.md) 与 [工作流与任务编排](docs/工作流与任务编排.md)。
 
-```powershell
-# ① 首次登录（扫码，会话持久化在 data/browser_profile）
-dva login
+---
 
-# ② 采集博主全部视频列表（输入主页链接或 sec_uid 均可）
-dva discover "https://www.douyin.com/user/MS4wLjAB..."
+## 开发与测试
 
-# ③ 提取内容：字幕 + ASR + OCR（--steps 可只跑部分；已 done 的自动跳过）
-dva extract "sec_uid" --steps "captions,asr,ocr"
+```bash
+# 后端离线测试（零网络、零 API Key）
+pytest -q
 
-# ④ LLM 摘要 + 实战手册（需要 DVA_LLM_KEY）
-$env:DVA_LLM_KEY='sk-...'
-dva summarize "sec_uid"          # 已 structured 的幂等跳过
-dva learn "sec_uid"              # → 创作者经验学习手册.md（按视频内容归纳跨行业经验并保留来源）
+# 后端真机 PostgreSQL 契约测试（需本地 Postgres 17）
+DVA_TEST_PG_URL="postgresql+psycopg://dva:dva@127.0.0.1:55432/dva_test" pytest -q
 
-# 或者一条龙（无 key 时自动止步于 extract）
-dva run "sec_uid"
+# 前端单测、生产构建与独立体验包构建
+npm --prefix frontend ci
+npm --prefix frontend test
+npm --prefix frontend run build       # 产物同步写入 src/dva/static/upload/
+npm --prefix frontend run build:demo  # 静态体验包写入 frontend/dist-demo/（已 gitignore）
 ```
 
-辅助命令：`dva status "sec_uid"`（各工序进度）；`dva retry "sec_uid" --step asr`
-（重置 error 待重跑）；`dva clean media|cache|all --yes`（清产物不动数据库）。
+---
 
-## 配置
+## 许可协议
 
-可选文件 `data/config.toml`（缺省用内置默认值）：
-
-```toml
-[llm]
-base_url = "https://api.deepseek.com/v1"   # 任意 OpenAI 兼容接口
-model = "deepseek-flash"                    # 逐条摘要（日常 LLM 用途）
-base_url_learn = ""                         # learn 手册合成独立后端（空 = 沿用 base_url）
-model_learn = "deepseek-flash"              # learn 对提炼质量敏感；留空 = 跟随 model（单后端）
-
-[asr]
-model = "small"     # faster-whisper 档位；medium 更准但约慢一倍
-compute_type = "int8"
-
-[ocr]
-fps = 0.5           # 抽帧率（帧距 2s）
-dedupe_threshold = 0.8
-
-[freq]
-scroll_delay = [3.0, 8.0]   # 主页滚动间隔（秒，随机区间）
-detail_delay = [1.0, 3.0]   # detail 请求间隔
-```
-
-API key 只走环境变量 `DVA_LLM_KEY`，不落文件、不进 git；`learn` 后端与全局不同源时
-另设 `DVA_LLM_KEY_LEARN`（缺省回落 `DVA_LLM_KEY`）。免费档模型（如硅基流动
-`Qwen/Qwen2.5-7B-Instruct`，¥0）可通过改 `base_url`/`model` 两行接入——换模型
-必须过 `dva eval` 金标准（structured 率不劣化才许当默认）。
-
-## 数据与产物
-
-| 路径 | 内容 |
-|---|---|
-| `data/dva.db` | SQLite（WAL）：博主/视频/转写/OCR/摘要/报告，全部 upsert 幂等 |
-| `data/media/` | 提取中间产物（wav/帧/图集原图），`dva clean media` 可清 |
-| `data/cache/` | detail TTL 缓存、LLM 能力探测缓存 |
-| `data/reports/<sec_uid>/latest.md` | 账号分析报告 |
-
-## 并发与锁
-
-- 浏览器 profile 独占：同一时间只能有一个 dva 浏览器任务，discover/extract 共用 `.dva.lock`；
-  互斥由操作系统文件锁保证（进程退出自动释放），锁文件作为稳定载体保留；升级前遗留的 PID 锁按陈旧规则兼容接管；
-- SQLite WAL：读（status/report 查询）与后台写（extract）可并行；
-- extract 天然增量：二次运行只处理新视频或此前 error/empty 的条目。
-
-## 开发
-
-```powershell
-& ".venv\Scripts\python.exe" -m pytest -q      # 全量测试（不触网不需要 key）
-```
-
-任务板与实测记录见 `docs/工作流与任务编排.md`；设计文档见 `docs/`。
-
-## 合规与许可
-
-- **技术边界**：本项目只拦截页面自身发出的 API 请求，**不逆向、不破解任何签名/加密算法**；
-  所有请求均来自用户自己登录的浏览器会话，频控为人手速级。
-- **使用边界**：仅供个人学习研究；禁止商用、禁止二次分发采集到的内容；
-  遵守目标平台服务条款的责任归使用者。
-- **许可**：代码以 [Apache-2.0](LICENSE) 提供。
-
+代码以 [Apache-2.0](LICENSE) 开源许可发布。
