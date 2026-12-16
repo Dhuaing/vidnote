@@ -15,7 +15,9 @@ Security boundaries:
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import ipaddress
 import json
 import os
@@ -45,6 +47,15 @@ _BLOCKED_EXACT_HOSTS = frozenset({"localhost", "metadata.google.internal", "meta
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _MAX_DISCOVER_STDOUT_BYTES = 16 * 1024 * 1024  # 16 MiB cap on --dump-single-json
 _MAX_STDERR_BYTES = 64 * 1024                  # 64 KiB cap on diagnostic stderr
+MANAGED_COOKIES_FILENAME = "ytdlp_cookies.txt"
+MAX_COOKIES_BYTES = 512 * 1024                 # 512 KiB max uploaded cookies.txt
+MAX_COOKIE_LINES = 8000
+_COOKIE_DOMAIN_RE = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")
+_COOKIE_EXPIRES_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+_TWO_PART_SUFFIXES = frozenset({
+    "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
+    "co.uk", "co.jp", "co.kr", "com.hk", "com.tw", "com.au",
+})
 
 _CLEAN_SUBPROCESS_ENV = frozenset({
     "PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "HOME", "USERPROFILE",
@@ -132,12 +143,274 @@ def url_ingest_policy_from_environment() -> UrlIngestPolicy:
     )
 
 
+def cookies_env_configured() -> bool:
+    return bool((os.environ.get("VIDNOTE_YTDLP_COOKIES_FILE") or "").strip())
+
+
 def cookies_file_from_environment() -> Path | None:
     raw = (os.environ.get("VIDNOTE_YTDLP_COOKIES_FILE") or "").strip()
     if not raw:
         return None
     path = Path(raw)
     return path if path.is_file() else None
+
+
+def default_managed_cookies_path(data_root: Path) -> Path:
+    return data_root.resolve() / MANAGED_COOKIES_FILENAME
+
+
+def resolve_cookies_file(
+    *,
+    data_root: Path | None = None,
+    allow_managed: bool = True,
+) -> tuple[Path | None, str | None]:
+    """Resolve active yt-dlp cookies file.
+
+    Precedence:
+    1. Explicit ``VIDNOTE_YTDLP_COOKIES_FILE`` env var (read-only operator mount).
+    2. Self-hosted managed file ``<data_root>/ytdlp_cookies.txt`` when ``allow_managed=True``.
+    """
+    if cookies_env_configured():
+        env_path = cookies_file_from_environment()
+        return (env_path, "env") if env_path is not None else (None, "env")
+    if allow_managed and data_root is not None:
+        managed = default_managed_cookies_path(data_root)
+        if not managed.is_symlink() and managed.is_file():
+            return managed, "managed"
+    return None, None
+
+
+def _canonical_cookie_domain(raw_domain: str) -> str:
+    host = raw_domain.strip().lstrip(".").lower()
+    if not host:
+        return ""
+    try:
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        pass
+    labels = [part for part in host.split(".") if part]
+    if len(labels) <= 2:
+        return ".".join(labels)
+    if ".".join(labels[-2:]) in _TWO_PART_SUFFIXES and len(labels) >= 3:
+        return ".".join(labels[-3:])
+    return ".".join(labels[-2:])
+
+
+def parse_netscape_cookies(content: str) -> tuple[str, list[dict[str, object]], int]:
+    """Validate and normalize Netscape cookies.txt content.
+
+    Returns ``(normalized_text, domain_summary_list, entry_count)`` without ever
+    returning cookie values.
+    """
+    if not isinstance(content, str):
+        raise UrlIngestRejected("请提供 Netscape 格式的 cookies.txt 文本。", code="INVALID_COOKIES", status=422)
+    raw_bytes = content.encode("utf-8", errors="strict")
+    if len(raw_bytes) > MAX_COOKIES_BYTES:
+        raise UrlIngestRejected("Cookie 文件超过 512 KiB 上限，请仅导出所需视频平台的 Cookie。", code="COOKIES_TOO_LARGE", status=413)
+    if "\x00" in content:
+        raise UrlIngestRejected("Cookie 文件包含无效的二进制字符，请导出纯文本 Netscape cookies.txt。", code="INVALID_COOKIES", status=422)
+
+    cleaned = content.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    lines = cleaned.split("\n")
+    if len(lines) > MAX_COOKIE_LINES:
+        raise UrlIngestRejected("Cookie 文件行数过多，请仅导出所需平台的 Cookie。", code="COOKIES_TOO_LARGE", status=413)
+
+    counts: Counter[str] = Counter()
+    entry_count = 0
+    has_header = False
+
+    for lineno, line in enumerate(lines, start=1):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#HttpOnly_"):
+            body = line[len("#HttpOnly_"):] if line.startswith("#HttpOnly_") else stripped[len("#HttpOnly_"):]
+        elif stripped.startswith("#"):
+            low = stripped.lower()
+            if "netscape http cookie file" in low or "http cookie file" in low:
+                has_header = True
+            continue
+        else:
+            body = line
+
+        parts = body.split("\t")
+        if len(parts) != 7:
+            raise UrlIngestRejected(
+                f"cookies.txt 格式不正确（第 {lineno} 行不是有效的 Netscape 7 列制表符记录）。请使用 Get cookies.txt LOCALLY 等扩展导出 Netscape 格式。",
+                code="INVALID_COOKIES",
+                status=422,
+            )
+        domain, include_sub, path, secure, expires, name, _value = parts
+        clean_domain = domain.strip()
+        if not clean_domain or not _COOKIE_DOMAIN_RE.match(clean_domain):
+            raise UrlIngestRejected(
+                f"cookies.txt 第 {lineno} 行域名无效。",
+                code="INVALID_COOKIES",
+                status=422,
+            )
+        if include_sub.strip().upper() not in ("TRUE", "FALSE"):
+            raise UrlIngestRejected(
+                f"cookies.txt 第 {lineno} 行子域标记无效。",
+                code="INVALID_COOKIES",
+                status=422,
+            )
+        if not path.startswith("/"):
+            raise UrlIngestRejected(
+                f"cookies.txt 第 {lineno} 行路径字段无效。",
+                code="INVALID_COOKIES",
+                status=422,
+            )
+        if secure.strip().upper() not in ("TRUE", "FALSE"):
+            raise UrlIngestRejected(
+                f"cookies.txt 第 {lineno} 行安全标记无效。",
+                code="INVALID_COOKIES",
+                status=422,
+            )
+        if expires.strip() and not _COOKIE_EXPIRES_RE.match(expires.strip()):
+            raise UrlIngestRejected(
+                f"cookies.txt 第 {lineno} 行过期时间戳无效。",
+                code="INVALID_COOKIES",
+                status=422,
+            )
+        if not name.strip() or any(ch.isspace() for ch in name):
+            raise UrlIngestRejected(
+                f"cookies.txt 第 {lineno} 行 Cookie 名称无效。",
+                code="INVALID_COOKIES",
+                status=422,
+            )
+
+        canonical = _canonical_cookie_domain(clean_domain)
+        if canonical:
+            counts[canonical] += 1
+        entry_count += 1
+
+    if entry_count == 0:
+        raise UrlIngestRejected(
+            "未识别到有效 Cookie 记录。请使用浏览器扩展（如 Get cookies.txt LOCALLY）导出 Netscape 格式的 cookies.txt。",
+            code="INVALID_COOKIES",
+            status=422,
+        )
+
+    normalized = cleaned.rstrip("\n") + "\n"
+    if not has_header:
+        normalized = "# Netscape HTTP Cookie File\n" + normalized
+
+    domains: list[dict[str, object]] = [
+        {"domain": dom, "count": cnt}
+        for dom, cnt in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:20]
+    ]
+    return normalized, domains, entry_count
+
+
+def cookies_status_summary(*, data_root: Path | None, allow_managed: bool = True) -> dict[str, object]:
+    """Return non-sensitive metadata for the active yt-dlp cookies configuration."""
+    path, source = resolve_cookies_file(data_root=data_root, allow_managed=allow_managed)
+    writable = allow_managed and source != "env"
+    if path is None:
+        return {
+            "configured": False,
+            "source": source,
+            "writable": writable,
+            "domains": [],
+            "entry_count": 0,
+            "updated_at": None,
+        }
+    domains: list[dict[str, object]] = []
+    entry_count = 0
+    updated_at: str | None = None
+    try:
+        stat = path.stat()
+        updated_at = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+        if stat.st_size <= MAX_COOKIES_BYTES:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+            _, domains, entry_count = parse_netscape_cookies(raw)
+    except Exception:
+        # Never crash status inspection on an operator-supplied env file.
+        domains, entry_count = [], 0
+    return {
+        "configured": True,
+        "source": source,
+        "writable": writable,
+        "domains": domains,
+        "entry_count": entry_count,
+        "updated_at": updated_at,
+    }
+
+
+def save_managed_cookies(data_root: Path, content: str) -> dict[str, object]:
+    """Validate and atomically save Netscape cookies into the self-hosted data root."""
+    if cookies_env_configured():
+        raise UrlIngestRejected(
+            "当前已由环境变量 VIDNOTE_YTDLP_COOKIES_FILE 只读托管，如需在网页中更新请先移除该环境变量。",
+            code="COOKIES_LOCKED_BY_ENV",
+            status=409,
+        )
+    normalized, domains, entry_count = parse_netscape_cookies(content)
+    root = data_root.resolve()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = root / MANAGED_COOKIES_FILENAME
+    if target.is_symlink():
+        raise UrlIngestRejected("目标 Cookie 文件路径不可写。", code="INVALID_COOKIES", status=422)
+
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=root,
+            prefix=".ytdlp-cookies-",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
+            try:
+                os.chmod(tmp_path, 0o600)
+            except OSError:
+                pass
+            fh.write(normalized.encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+        tmp_path = None
+        try:
+            os.chmod(target, 0o600)
+        except OSError:
+            pass
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+    updated_at = datetime.fromtimestamp(target.stat().st_mtime, tz=timezone.utc).isoformat()
+    return {
+        "configured": True,
+        "source": "managed",
+        "writable": True,
+        "domains": domains,
+        "entry_count": entry_count,
+        "updated_at": updated_at,
+    }
+
+
+def delete_managed_cookies(data_root: Path) -> dict[str, object]:
+    """Remove the self-hosted managed cookies file if present."""
+    if cookies_env_configured():
+        raise UrlIngestRejected(
+            "当前已由环境变量 VIDNOTE_YTDLP_COOKIES_FILE 只读托管，无法从网页清除。",
+            code="COOKIES_LOCKED_BY_ENV",
+            status=409,
+        )
+    target = default_managed_cookies_path(data_root)
+    if target.is_symlink():
+        raise UrlIngestRejected("目标 Cookie 文件路径不可清除。", code="INVALID_COOKIES", status=422)
+    target.unlink(missing_ok=True)
+    return {
+        "configured": False,
+        "source": None,
+        "writable": True,
+        "domains": [],
+        "entry_count": 0,
+        "updated_at": None,
+    }
 
 
 def extract_url_from_text(raw: str) -> str:
@@ -422,7 +695,7 @@ def _friendly_fetch_error(stderr: str) -> tuple[str, str]:
     if "fresh cookies" in low or "login" in low or "cookies" in low or "sign in" in low:
         return (
             "URL_AUTH_REQUIRED",
-            "该平台链接需要登录态才能读取；自部署可在环境变量配置只读 VIDNOTE_YTDLP_COOKIES_FILE，或下载后本地上传",
+            "该平台链接需要登录态才能读取；自部署可在「设置页」上传浏览器导出的 cookies.txt（或挂载只读 Cookie 文件），也可下载后本地上传",
         )
     if "unsupported url" in low:
         return "URL_UNSUPPORTED", "暂不支持解析该链接格式，请确认是具体视频页或下载后本地上传"
@@ -519,7 +792,7 @@ def discover_collection(
 
     if not results:
         raise UrlIngestRejected(
-            "未在该链接下发现可读取的公开视频（部分平台主页需配置只读 Cookie 文件或粘贴单条视频链接）。",
+            "未在该链接下发现可读取的公开视频（部分平台主页需在自部署「设置页」配置 cookies.txt 或粘贴单条视频链接）。",
             code="URL_EMPTY_COLLECTION",
             status=422,
         )

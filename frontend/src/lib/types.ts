@@ -19,6 +19,7 @@ export interface SessionInfo {
     submissions_paused?: boolean;
     url_ingest?: boolean;
     collection_max_videos?: number | null;
+    cookies_manager?: boolean;
   };
   demo?: boolean;
 }
@@ -52,6 +53,20 @@ export interface LinkSubmitResponse {
   max_videos?: number | null;
   skipped_by_limit?: number;
   limit_message?: string;
+}
+
+export interface CookieDomainSummary {
+  domain: string;
+  count: number;
+}
+
+export interface CookiesStatus {
+  configured: boolean;
+  source: 'managed' | 'env' | null;
+  writable: boolean;
+  domains: CookieDomainSummary[];
+  entry_count: number;
+  updated_at: string | null;
 }
 
 export interface SourcePoint {
@@ -137,6 +152,9 @@ export interface VidNoteApi {
     signal?: AbortSignal,
   ): Promise<JobItem>;
   submitLink?(payload: LinkSubmitPayload, key: string): Promise<LinkSubmitResponse>;
+  getCookiesStatus?(signal?: AbortSignal): Promise<CookiesStatus>;
+  saveCookies?(content: string): Promise<CookiesStatus>;
+  deleteCookies?(): Promise<CookiesStatus>;
   login(fields: { email: string; password: string }): Promise<SessionInfo>;
   register(fields: { email: string; password: string; invite_code: string }): Promise<{ message?: string; dev_token?: string }>;
   forgot(fields: { email: string }): Promise<{ message?: string; dev_token?: string }>;

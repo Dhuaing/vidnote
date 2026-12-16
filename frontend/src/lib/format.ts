@@ -47,7 +47,7 @@ export function errorExplanation(code: string | null): string {
     case 'TRANSIENT_FAILURE':
       return '外部模型或处理临时异常，系统会自动重试。';
     case 'URL_AUTH_REQUIRED':
-      return '该平台链接需要登录态才能抓取；自部署可挂载只读 Cookie 文件，或下载视频后本地上传。';
+      return '该平台链接需要登录态才能抓取；自部署可在「设置页」上传浏览器导出的 cookies.txt，或下载视频后本地上传。';
     case 'URL_TOO_LARGE':
       return '目标视频超过 200MiB 体积上限。';
     case 'URL_TOO_LONG':

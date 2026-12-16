@@ -207,6 +207,7 @@ export class DemoApi implements VidNoteApi {
         submissions_paused: false,
         url_ingest: true,
         collection_max_videos: 10,
+        cookies_manager: false,
       },
       demo: true,
     };

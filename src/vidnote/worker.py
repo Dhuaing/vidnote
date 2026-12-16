@@ -27,8 +27,8 @@ from vidnote.extract.asr_cloud import (
     llm_key_reusable_for_cloud_asr,
 )
 from vidnote.extract.url_ingest import (
-    cookies_file_from_environment,
     download_video_url,
+    resolve_cookies_file,
     url_ingest_policy_from_environment,
 )
 from vidnote.quota import QuotaService, quota_from_environment
@@ -37,7 +37,7 @@ from vidnote.usage import UsageLedgerService, usage_from_environment
 log = logging.getLogger(__name__)
 
 
-def build_worker(engine, *, config_root: Path, media_root: Path):
+def build_worker(engine, *, config_root: Path, media_root: Path, data_root: Path | None = None):
     cfg = load_config(config_root)
     artifacts = UploadArtifacts(engine)
     provider = asr_provider_from_environment()
@@ -91,6 +91,8 @@ def build_worker(engine, *, config_root: Path, media_root: Path):
         model=cfg.llm_model, usage_hook=usage_hook if usage is not None else None)
     store_media = PrivateMediaStore(media_root)
     url_policy = url_ingest_policy_from_environment()
+    resolved_data_root = (data_root or (config_root / "data")).resolve()
+    hosted_mode = os.environ.get("VIDNOTE_HOSTED_ACCOUNTS", "").strip().lower() in ("1", "true", "yes")
 
     def url_fetcher(job, source_url: str, ctx) -> str:
         import tempfile
@@ -98,6 +100,10 @@ def build_worker(engine, *, config_root: Path, media_root: Path):
 
         work_dir = media_root.resolve() / ".work" / str(UUID(job["workspace_id"])) / str(UUID(job["id"]))
         work_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        cookies_path, _ = resolve_cookies_file(
+            data_root=resolved_data_root,
+            allow_managed=(not hosted_mode),
+        )
         with tempfile.TemporaryDirectory(prefix="fetch-", dir=work_dir) as folder:
             downloaded = download_video_url(
                 source_url,
@@ -106,7 +112,7 @@ def build_worker(engine, *, config_root: Path, media_root: Path):
                 max_duration=url_policy.max_duration_seconds,
                 timeout=url_policy.download_timeout_seconds,
                 cancel_check=ctx.check_cancelled,
-                cookies_file=cookies_file_from_environment(),
+                cookies_file=cookies_path,
             )
             artifacts.register_media(
                 job,
@@ -232,7 +238,8 @@ def main(argv=None) -> int:
             return 2
         root = Path(os.environ.get("VIDNOTE_ROOT", ".")).resolve()
         worker = build_worker(engine, config_root=root,
-                              media_root=Path(os.environ.get("VIDNOTE_MEDIA_ROOT", str(root / "data" / "private_media"))))
+                              media_root=Path(os.environ.get("VIDNOTE_MEDIA_ROOT", str(root / "data" / "private_media"))),
+                              data_root=Path(os.environ.get("VIDNOTE_DATA_ROOT", str(root / "data"))).resolve())
         if args.once:
             worker.run_once()
             return 0

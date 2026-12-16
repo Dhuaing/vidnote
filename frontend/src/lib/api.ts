@@ -1,4 +1,5 @@
 import type {
+  CookiesStatus,
   JobItem,
   JobResult,
   LinkSubmitPayload,
@@ -149,6 +150,24 @@ export class HttpApi implements VidNoteApi {
         'Idempotency-Key': key,
       },
       body: JSON.stringify(payload),
+    });
+  }
+
+  getCookiesStatus(signal?: AbortSignal): Promise<CookiesStatus> {
+    return this.request<CookiesStatus>('/api/settings/cookies', { signal });
+  }
+
+  saveCookies(content: string): Promise<CookiesStatus> {
+    return this.request<CookiesStatus>('/api/settings/cookies', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  deleteCookies(): Promise<CookiesStatus> {
+    return this.request<CookiesStatus>('/api/settings/cookies', {
+      method: 'DELETE',
     });
   }
 

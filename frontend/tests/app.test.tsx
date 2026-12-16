@@ -211,4 +211,147 @@ describe('在线交互体验模式', () => {
     });
     expect(await screen.findByText('抓取视频文件')).toBeInTheDocument();
   });
+
+  it('演示/托管模式的设置页隐藏自部署 Cookie 管理卡片', async () => {
+    window.location.hash = '#/settings';
+    render(<App />);
+
+    await screen.findByRole('heading', { level: 1, name: '设置' });
+    expect(screen.queryByRole('heading', { level: 2, name: '平台登录态 Cookie' })).toBeNull();
+  });
+});
+
+describe('自部署平台 Cookie 管理与错误引导', () => {
+  it('设置页支持保存与清除 Netscape cookies.txt、不保留明文，且任务失败页提供跳转按钮', async () => {
+    const prevUrl = window.location.pathname + window.location.search + window.location.hash;
+    window.history.replaceState(null, '', '/');
+    window.location.hash = '#/settings';
+
+    let savedCookieBody: { content?: string } | null = null;
+    let deleted = false;
+    let configured = false;
+
+    const failedJob = {
+      id: 'job-auth-fail-1',
+      title: '需要登录态的抖音视频',
+      source_type: 'url',
+      status: 'failed',
+      stage: 'fetch',
+      attempts: 1,
+      error_code: 'URL_AUTH_REQUIRED',
+      created_at: new Date().toISOString(),
+      completed_stages: [],
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url === '/api/session') {
+        return new Response(
+          JSON.stringify({
+            csrf_token: 'csrf-selfhosted',
+            mode: 'selfhosted',
+            model_provider: 'api.deepseek.com',
+            capabilities: {
+              accounts: false,
+              usage: false,
+              url_ingest: true,
+              collection_max_videos: null,
+              cookies_manager: true,
+            },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/jobs') {
+        return new Response(JSON.stringify({ jobs: [failedJob] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === `/api/jobs/${failedJob.id}`) {
+        return new Response(JSON.stringify(failedJob), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url === '/api/settings/cookies' && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            configured,
+            source: configured ? 'managed' : null,
+            writable: true,
+            domains: configured ? [{ domain: 'douyin.com', count: 2 }] : [],
+            entry_count: configured ? 2 : 0,
+            updated_at: configured ? new Date().toISOString() : null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/settings/cookies' && method === 'PUT') {
+        savedCookieBody = JSON.parse(String(init?.body || '{}'));
+        configured = true;
+        return new Response(
+          JSON.stringify({
+            configured: true,
+            source: 'managed',
+            writable: true,
+            domains: [{ domain: 'douyin.com', count: 2 }],
+            entry_count: 2,
+            updated_at: new Date().toISOString(),
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url === '/api/settings/cookies' && method === 'DELETE') {
+        deleted = true;
+        configured = false;
+        return new Response(
+          JSON.stringify({
+            configured: false,
+            source: null,
+            writable: true,
+            domains: [],
+            entry_count: 0,
+            updated_at: null,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      render(<App />);
+      await screen.findByRole('heading', { level: 2, name: '平台登录态 Cookie' });
+      expect(await screen.findByText('未配置')).toBeInTheDocument();
+
+      const textarea = screen.getByLabelText('或直接粘贴 Netscape cookies.txt 文本') as HTMLTextAreaElement;
+      const sampleText = '#HttpOnly_.douyin.com\tTRUE\t/\tTRUE\t1799999999\tsessionid\tabc123';
+      fireEvent.change(textarea, { target: { value: sampleText } });
+      fireEvent.click(screen.getByRole('button', { name: '保存并生效' }));
+
+      expect(await screen.findByText('已生效 · 2 条')).toBeInTheDocument();
+      expect(screen.getByText('douyin.com')).toBeInTheDocument();
+      expect(savedCookieBody?.content).toBe(sampleText);
+      // 保存后清空输入框，避免明文残留在页面 DOM 中
+      expect(textarea.value).toBe('');
+
+      // 清除 Cookie（经二次确认弹窗）
+      fireEvent.click(screen.getByRole('button', { name: '清除 Cookie' }));
+      fireEvent.click(await screen.findByRole('button', { name: '确认清除' }));
+      expect(await screen.findByText('未配置')).toBeInTheDocument();
+      expect(deleted).toBe(true);
+
+      // 打开 URL_AUTH_REQUIRED 失败任务详情，显示前往设置页配置 Cookie 的快捷按钮
+      window.location.hash = `#/tasks/${failedJob.id}`;
+      fireEvent(window, new HashChangeEvent('hashchange'));
+      const gotoSettings = await screen.findByRole('link', { name: '去设置页配置 Cookie' });
+      expect(gotoSettings).toHaveAttribute('href', '#/settings');
+    } finally {
+      vi.unstubAllGlobals();
+      window.history.replaceState(null, '', prevUrl);
+    }
+  });
 });

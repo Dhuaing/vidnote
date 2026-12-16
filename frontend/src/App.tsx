@@ -370,6 +370,9 @@ export function App() {
         jobId={decodeURIComponent(routeState.path.slice(6))}
         jobs={jobs}
         busyJobs={busyJobs}
+        canManageCookies={Boolean(
+          session.mode !== 'hosted' && session.capabilities.cookies_manager,
+        )}
         onJobAction={handleJobAction}
       />
     );
@@ -405,11 +408,14 @@ export function App() {
   } else if (routeState.path === 'settings') {
     mainContent = (
       <SettingsPage
+        api={api}
         session={session}
         preferences={preferences}
         onChangePreferences={updatePreferences}
         onLogout={handleLogout}
         onDeleteAccount={handleDeleteAccount}
+        onNotify={notify}
+        askConfirm={askConfirm}
       />
     );
   } else {

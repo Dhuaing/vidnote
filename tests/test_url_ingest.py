@@ -22,6 +22,7 @@ from vidnote.adapters.media.private_store import PrivateMediaStore
 from vidnote.application.jobs import JobWorker
 from vidnote.application.uploads import UrlPipeline
 from vidnote.auth import AuthService, AuthSettings
+from vidnote.extract import url_ingest as ui
 from vidnote.extract.url_ingest import (
     UrlIngestPolicy,
     UrlIngestRejected,
@@ -453,6 +454,212 @@ def test_pg_url_ingest_selfhosted_unlimited_vs_hosted_capped_and_worker_fetch(
         )
         assert busy_col.status_code == 429
         assert discover_calls == 0
+
+        # Hosted mode MUST NOT expose self-hosted cookies manager routes or read managed cookies.
+        h_sess = hc2.get("/api/session")
+        assert h_sess.status_code == 200
+        assert h_sess.json()["capabilities"]["cookies_manager"] is False
+        assert hc2.get("/api/settings/cookies").status_code == 404
+        assert hc2.put(
+            "/api/settings/cookies",
+            json={"content": ".douyin.com\tTRUE\t/\tTRUE\t1799999999\tttwid\tsecret"},
+            headers={"Origin": "http://127.0.0.1:8001", "X-CSRF-Token": h_csrf},
+        ).status_code == 404
+        assert hc2.delete(
+            "/api/settings/cookies",
+            headers={"Origin": "http://127.0.0.1:8001", "X-CSRF-Token": h_csrf},
+        ).status_code == 404
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+def test_parse_netscape_cookies_valid_httponly_and_rejections():
+    raw = (
+        "#HttpOnly_.douyin.com\tTRUE\t/\tTRUE\t1799999999\tsessionid\tsuper-secret-token\n"
+        "www.douyin.com\tFALSE\t/\tFALSE\t0\tttwid\tanother-secret\n"
+        ".passport.bilibili.com\tTRUE\t/\tTRUE\t1799999999.5\tSESSDATA\tbili-secret\n"
+    )
+    normalized, domains, count = ui.parse_netscape_cookies(raw)
+    assert normalized.startswith("# Netscape HTTP Cookie File\n")
+    assert "#HttpOnly_.douyin.com\tTRUE\t/" in normalized
+    assert count == 3
+    assert domains == [
+        {"domain": "douyin.com", "count": 2},
+        {"domain": "bilibili.com", "count": 1},
+    ]
+    assert "super-secret-token" not in str(domains)
+
+    # Reject raw Cookie header, malformed lines, binary NUL, empty comments, and oversized payloads.
+    for bad in (
+        "",
+        "# Netscape HTTP Cookie File\n# only comments\n",
+        "Cookie: sessionid=abc; ttwid=def",
+        '{"cookies": []}',
+        ".douyin.com\tTRUE\t/\tTRUE\tnot-a-timestamp\tsid\tval",
+        ".douyin.com\tTRUE\t/\tTRUE\t0\tsid\tval\x00bad",
+    ):
+        with pytest.raises(ui.UrlIngestRejected) as exc_info:
+            ui.parse_netscape_cookies(bad)
+        assert exc_info.value.code == "INVALID_COOKIES"
+
+    oversized = ".douyin.com\tTRUE\t/\tTRUE\t0\tk\t" + ("x" * (ui.MAX_COOKIES_BYTES + 64))
+    with pytest.raises(ui.UrlIngestRejected) as big_exc:
+        ui.parse_netscape_cookies(oversized)
+    assert big_exc.value.code == "COOKIES_TOO_LARGE"
+    assert big_exc.value.status == 413
+
+
+def test_managed_cookies_lifecycle_and_env_precedence(tmp_path, monkeypatch):
+    monkeypatch.delenv("VIDNOTE_YTDLP_COOKIES_FILE", raising=False)
+    data_root = tmp_path / "data"
+
+    empty = ui.cookies_status_summary(data_root=data_root, allow_managed=True)
+    assert empty["configured"] is False
+    assert empty["writable"] is True
+    assert ui.resolve_cookies_file(data_root=data_root, allow_managed=True) == (None, None)
+
+    sample = "#HttpOnly_.douyin.com\tTRUE\t/\tTRUE\t1799999999\tsessionid\tval1\n"
+    saved = ui.save_managed_cookies(data_root, sample)
+    assert saved["configured"] is True
+    assert saved["source"] == "managed"
+    assert saved["entry_count"] == 1
+    assert saved["domains"] == [{"domain": "douyin.com", "count": 1}]
+
+    # Self-hosted resolves managed file; Hosted (allow_managed=False) MUST ignore it.
+    resolved_path, resolved_src = ui.resolve_cookies_file(data_root=data_root, allow_managed=True)
+    assert resolved_src == "managed"
+    assert resolved_path == (data_root / ui.MANAGED_COOKIES_FILENAME).resolve()
+    assert ui.resolve_cookies_file(data_root=data_root, allow_managed=False) == (None, None)
+
+    # Env var takes precedence and locks web mutations with 409.
+    env_file = tmp_path / "env_cookies.txt"
+    env_file.write_text(
+        "# Netscape HTTP Cookie File\n.bilibili.com\tTRUE\t/\tTRUE\t0\tSESSDATA\tenvval\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("VIDNOTE_YTDLP_COOKIES_FILE", str(env_file))
+    env_path, env_src = ui.resolve_cookies_file(data_root=data_root, allow_managed=True)
+    assert env_src == "env"
+    assert env_path == env_file
+    env_status = ui.cookies_status_summary(data_root=data_root, allow_managed=True)
+    assert env_status["configured"] is True
+    assert env_status["source"] == "env"
+    assert env_status["writable"] is False
+    assert env_status["domains"] == [{"domain": "bilibili.com", "count": 1}]
+    with pytest.raises(ui.UrlIngestRejected) as locked:
+        ui.save_managed_cookies(data_root, sample)
+    assert locked.value.code == "COOKIES_LOCKED_BY_ENV"
+    assert locked.value.status == 409
+    with pytest.raises(ui.UrlIngestRejected) as locked_del:
+        ui.delete_managed_cookies(data_root)
+    assert locked_del.value.status == 409
+
+    # Removing env restores managed mode & delete cleans up file.
+    monkeypatch.delenv("VIDNOTE_YTDLP_COOKIES_FILE", raising=False)
+    cleared = ui.delete_managed_cookies(data_root)
+    assert cleared["configured"] is False
+    assert not (data_root / ui.MANAGED_COOKIES_FILENAME).exists()
+
+
+def test_selfhosted_cookies_web_api_and_discover_wiring(tmp_path, monkeypatch):
+    pg_url = os.environ.get("VIDNOTE_TEST_PG_URL", "").strip()
+    if not pg_url:
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run PostgreSQL cookie API tests")
+
+    from fastapi.testclient import TestClient
+    from sqlalchemy import text
+    from vidnote import web
+    from vidnote.adapters.db import make_postgres_engine
+
+    monkeypatch.delenv("VIDNOTE_YTDLP_COOKIES_FILE", raising=False)
+    monkeypatch.setenv("VIDNOTE_URL_INGEST_ENABLED", "1")
+    monkeypatch.delenv("VIDNOTE_QUOTA_ENABLED", raising=False)
+
+    schema = f"test_cookies_{uuid4().hex[:10]}"
+    admin = make_postgres_engine(pg_url)
+    with admin.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    engine = make_postgres_engine(pg_url, connect_args={"options": f"-csearch_path={schema}"})
+
+    seen_cookies: list[Path | None] = []
+
+    def fake_discover(url, *, max_videos=None, timeout=45.0, cookies_file=None):
+        seen_cookies.append(cookies_file)
+        return [{"url": "https://www.douyin.com/video/1234567890", "title": "测试抖音视频"}]
+
+    try:
+        ws_id = web.initialize(engine)
+        data_root = tmp_path / "app_data"
+        app = web.create_app(
+            engine,
+            media_root=tmp_path / "media",
+            data_root=data_root,
+            workspace_id=ws_id,
+            cleanup_interval=0,
+            url_discoverer=fake_discover,
+            url_validator=lambda u: u,
+        )
+        client = TestClient(app, base_url="http://127.0.0.1:8001")
+        assert client.get("/").status_code == 200
+        sess = client.get("/api/session").json()
+        csrf = sess["csrf_token"]
+        assert sess["capabilities"]["cookies_manager"] is True
+
+        # Initially unconfigured.
+        st0 = client.get("/api/settings/cookies")
+        assert st0.status_code == 200
+        assert st0.json()["configured"] is False
+        assert st0.json()["writable"] is True
+
+        # Missing CSRF is rejected.
+        secret_token = "never-leak-this-cookie-secret-value"
+        cookie_payload = (
+            f"#HttpOnly_.douyin.com\tTRUE\t/\tTRUE\t1799999999\tsessionid\t{secret_token}\n"
+            "www.douyin.com\tFALSE\t/\tFALSE\t0\tttwid\tval2\n"
+        )
+        no_csrf = client.put(
+            "/api/settings/cookies",
+            json={"content": cookie_payload},
+            headers={"Origin": "http://127.0.0.1:8001"},
+        )
+        assert no_csrf.status_code == 403
+
+        # Valid save writes 0600 file and NEVER echoes secret or host path.
+        put_res = client.put(
+            "/api/settings/cookies",
+            json={"content": cookie_payload},
+            headers={"Origin": "http://127.0.0.1:8001", "X-CSRF-Token": csrf},
+        )
+        assert put_res.status_code == 200, put_res.text
+        assert secret_token not in put_res.text
+        assert str(data_root) not in put_res.text
+        body = put_res.json()
+        assert body["configured"] is True
+        assert body["source"] == "managed"
+        assert body["entry_count"] == 2
+        assert body["domains"] == [{"domain": "douyin.com", "count": 2}]
+
+        # Collection discovery automatically picks up the newly saved cookie file without restart.
+        col = client.post(
+            "/api/links",
+            json={"text": "https://www.douyin.com/user/demo", "mode": "collection"},
+            headers={"Origin": "http://127.0.0.1:8001", "X-CSRF-Token": csrf},
+        )
+        assert col.status_code == 202, col.text
+        assert len(seen_cookies) == 1
+        assert seen_cookies[0] == (data_root / ui.MANAGED_COOKIES_FILENAME).resolve()
+
+        # Delete removes cookie file immediately.
+        del_res = client.delete(
+            "/api/settings/cookies",
+            headers={"Origin": "http://127.0.0.1:8001", "X-CSRF-Token": csrf},
+        )
+        assert del_res.status_code == 200
+        assert del_res.json()["configured"] is False
+        assert not (data_root / ui.MANAGED_COOKIES_FILENAME).exists()
     finally:
         engine.dispose()
         with admin.begin() as conn:

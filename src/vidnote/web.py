@@ -29,10 +29,14 @@ from vidnote.account import AccountDeletionService, ConfirmationMismatch
 from vidnote.abuse import AdmissionRejected, abuse_from_environment, ensure_policy_coherence
 from vidnote.auth import AuthError, AuthRateLimited, AuthService, AuthSettings
 from vidnote.extract.url_ingest import (
+    MAX_COOKIES_BYTES,
     UrlIngestRejected,
-    cookies_file_from_environment,
+    cookies_status_summary,
+    delete_managed_cookies,
     discover_collection,
     extract_url_from_text,
+    resolve_cookies_file,
+    save_managed_cookies,
     url_ingest_policy_from_environment,
     validate_public_url,
 )
@@ -79,7 +83,8 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                model_provider: str = "已配置的模型服务",
                hosted_auth: AuthService | None = None,
                url_discoverer=None,
-               url_validator=None) -> FastAPI:
+               url_validator=None,
+               data_root: Path | None = None) -> FastAPI:
     parts = urlsplit(origin.strip())
     try:
         _ = parts.port
@@ -110,6 +115,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     url_policy = url_ingest_policy_from_environment()
     discover_fn = url_discoverer or discover_collection
     validate_url_fn = url_validator or validate_public_url
+    resolved_data_root = (data_root or (media_root.resolve().parent / "data")).resolve()
     tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)),
                         quota=quota, abuse=abuse)
     account_service = AccountDeletionService(engine, tasks.store)
@@ -460,6 +466,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                         "submissions_paused": paused,
                         "url_ingest": url_policy.enabled,
                         "collection_max_videos": collection_cap,
+                        "cookies_manager": False,
                     },
                 }
             token = request.state.session_token
@@ -481,6 +488,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                     "submissions_paused": paused,
                     "url_ingest": url_policy.enabled,
                     "collection_max_videos": collection_cap,
+                    "cookies_manager": False,
                 },
             }
         tasks.assert_available()
@@ -491,8 +499,57 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                 "submissions_paused": paused,
                 "url_ingest": url_policy.enabled,
                 "collection_max_videos": collection_cap,
+                "cookies_manager": url_policy.enabled,
             },
         }
+
+    if hosted_auth is None:
+        @app.get("/api/settings/cookies")
+        def get_cookies_status():
+            if not url_policy.enabled:
+                raise HTTPException(404, "NOT_FOUND")
+            return cookies_status_summary(data_root=resolved_data_root, allow_managed=True)
+
+        @app.put("/api/settings/cookies")
+        async def put_cookies(request: Request):
+            if not url_policy.enabled:
+                raise HTTPException(404, "NOT_FOUND")
+            max_body_bytes = MAX_COOKIES_BYTES * 2 + 16384
+            declared = request.headers.get("content-length")
+            if declared is not None:
+                try:
+                    if int(declared) > max_body_bytes:
+                        raise UrlIngestRejected(
+                            "Cookie 文件超过 512 KiB 上限，请仅导出所需视频平台的 Cookie。",
+                            code="COOKIES_TOO_LARGE",
+                            status=413,
+                        )
+                except ValueError:
+                    raise HTTPException(422, "INVALID_PARAMETERS")
+            chunks: list[bytes] = []
+            received = 0
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > max_body_bytes:
+                    raise UrlIngestRejected(
+                        "Cookie 文件超过 512 KiB 上限，请仅导出所需视频平台的 Cookie。",
+                        code="COOKIES_TOO_LARGE",
+                        status=413,
+                    )
+                chunks.append(chunk)
+            try:
+                data = json.loads(b"".join(chunks).decode("utf-8"))
+            except Exception:
+                raise HTTPException(422, "INVALID_PARAMETERS")
+            if not isinstance(data, dict) or not isinstance(data.get("content"), str):
+                raise UrlIngestRejected("请提供 Netscape 格式的 cookies.txt 文本。", code="INVALID_COOKIES", status=422)
+            return await run_in_threadpool(save_managed_cookies, resolved_data_root, data["content"])
+
+        @app.delete("/api/settings/cookies")
+        async def remove_cookies():
+            if not url_policy.enabled:
+                raise HTTPException(404, "NOT_FOUND")
+            return await run_in_threadpool(delete_managed_cookies, resolved_data_root)
 
     @app.get("/api/usage")
     def usage(request: Request):
@@ -632,12 +689,16 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
         # Reject exhausted/busy Hosted users before spawning a 45s yt-dlp discovery child.
         await run_in_threadpool(scoped.preflight_admission, enforce_active_slot=is_hosted)
 
+        cookies_path, _ = resolve_cookies_file(
+            data_root=resolved_data_root,
+            allow_managed=(not is_hosted),
+        )
         entries = await run_in_threadpool(
             discover_fn,
             clean_url,
             max_videos=effective_max,
             timeout=url_policy.discover_timeout_seconds,
-            cookies_file=cookies_file_from_environment(),
+            cookies_file=cookies_path,
         )
         if effective_max is not None:
             entries = entries[:effective_max]
@@ -903,7 +964,8 @@ def main(argv=None):
         app = create_app(engine, media_root=Path(os.environ.get("VIDNOTE_MEDIA_ROOT", str(root / "data" / "private_media"))),
                          workspace_id=workspace_id, origin=origin,
                          model_provider=urlsplit(load_config(root).llm_base_url).hostname or "已配置的模型服务",
-                         hosted_auth=hosted)
+                         hosted_auth=hosted,
+                         data_root=Path(os.environ.get("VIDNOTE_DATA_ROOT", str(root / "data"))).resolve())
         import uvicorn
         uvicorn.run(app, host=args.host, port=args.port, access_log=False)
         return 0

@@ -67,7 +67,7 @@ docker compose -f compose.yaml -f compose.secrets.yaml up -d --build
 
 启动后访问 **http://127.0.0.1:8001**（默认端口可通过 `VIDNOTE_WEB_PORT` 修改；也可在任意本地实例后拼 `?demo=1#/overview` 进入交互演示模式）。
 
-- **多平台视频链接与主页采集**：支持直接粘贴单条视频链接（含抖音分享口令自动提取 URL）或选择「主页 / 合集批量」采集（基于 `yt-dlp` 与严格公网 SSRF 校验）。自部署模式默认不设单次采集上限；Hosted 公网模式默认限制单次 ≤ 10 条（`VIDNOTE_HOSTED_COLLECTION_MAX_VIDEOS`）并受并发与配额约束。遇抖音等平台的登录风控视频时，可在自部署挂载只读 `VIDNOTE_YTDLP_COOKIES_FILE` 或改用本地文件上传。
+- **多平台视频链接与主页采集**：支持直接粘贴单条视频链接（含抖音分享口令自动提取 URL）或选择「主页 / 合集批量」采集（基于 `yt-dlp` 与严格公网 SSRF 校验）。自部署模式默认不设单次采集上限；Hosted 公网模式默认限制单次 ≤ 10 条（`VIDNOTE_HOSTED_COLLECTION_MAX_VIDEOS`）并受并发与配额约束。遇抖音等平台的登录风控视频时，自部署可在**设置页**直接上传/更新浏览器导出的 Netscape `cookies.txt`（仅存容器私有数据卷 `0600`，无需重启，Hosted 模式自动禁用），也可挂载只读 `VIDNOTE_YTDLP_COOKIES_FILE` 或改用本地文件上传。
 - **语音转写（ASR）**：默认在容器内跑**本机 CPU faster-whisper**（边际成本 ¥0、音频不出站）；如需降噪标点或卸载 CPU，可切 `VIDNOTE_ASR_PROVIDER=cloud` 启用 DashScope Paraformer 实时识别，详见 [托管 ASR 生产配置](docs/托管ASR生产配置.md)。
 - 详细接口契约、资源限额与旧 SQLite 只读迁移到 PostgreSQL（`vidnote migrate-pg`）见 [自部署上传预览](docs/自部署上传预览.md) 与 [G2 自部署 beta 验收](docs/G2自部署beta验收.md)。
 

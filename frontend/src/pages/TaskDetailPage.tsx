@@ -9,6 +9,7 @@ interface TaskDetailPageProps {
   jobId: string;
   jobs: JobItem[];
   busyJobs: Set<string>;
+  canManageCookies?: boolean;
   onJobAction: (job: JobItem, action: 'cancel' | 'delete') => void;
 }
 
@@ -51,6 +52,7 @@ export function TaskDetailPage({
   jobId,
   jobs,
   busyJobs,
+  canManageCookies = false,
   onJobAction,
 }: TaskDetailPageProps) {
   const cached = jobs.find((j) => j.id === jobId) || null;
@@ -167,6 +169,11 @@ export function TaskDetailPage({
           {job.status === 'succeeded' && (
             <a className="button primary" href={`#/read/${encodeURIComponent(job.id)}`}>
               阅读笔记
+            </a>
+          )}
+          {job.status === 'failed' && job.error_code === 'URL_AUTH_REQUIRED' && canManageCookies && (
+            <a className="button primary" href="#/settings">
+              去设置页配置 Cookie
             </a>
           )}
           {active && (
