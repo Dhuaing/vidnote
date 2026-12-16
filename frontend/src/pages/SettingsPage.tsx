@@ -70,6 +70,7 @@ export function SettingsPage({
   const [stagedFile, setStagedFile] = useState<{ name: string; size: number; content: string } | null>(null);
   const [cookieDragging, setCookieDragging] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const fileReadSeqRef = useRef(0);
 
   const loadCookieStatus = useCallback(
     async (signal?: AbortSignal) => {
@@ -110,13 +111,17 @@ export function SettingsPage({
         onNotify?.(msg, 'error');
         return;
       }
+      const seq = ++fileReadSeqRef.current;
       try {
         const content = await picked.text();
+        if (seq !== fileReadSeqRef.current) return;
         setCookieError('');
         setCookieText('');
         setStagedFile({ name: picked.name, size: picked.size, content });
       } catch {
-        setCookieError('读取本地文件失败，请重试或直接粘贴文本内容。');
+        if (seq === fileReadSeqRef.current) {
+          setCookieError('读取本地文件失败，请重试或直接粘贴文本内容。');
+        }
       } finally {
         if (fileInputRef.current) fileInputRef.current.value = '';
       }
@@ -129,6 +134,12 @@ export function SettingsPage({
     const payload = stagedFile ? stagedFile.content : cookieText;
     if (!payload.trim()) {
       setCookieError('请先选择 cookies.txt 文件或粘贴 Netscape 格式内容。');
+      return;
+    }
+    if (new TextEncoder().encode(payload).length > MAX_COOKIES_CLIENT_BYTES) {
+      const msg = 'Cookie 内容超过 512 KiB 上限，请仅导出所需视频平台的 cookies.txt。';
+      setCookieError(msg);
+      onNotify?.(msg, 'error');
       return;
     }
     setCookieBusy(true);
@@ -255,9 +266,13 @@ export function SettingsPage({
             >
               {cookieLoading
                 ? '读取中…'
-                : cookieStatus?.configured
-                  ? `已生效 · ${cookieStatus.entry_count} 条`
-                  : '未配置'}
+                : cookieStatus?.env_missing
+                  ? '环境文件缺失'
+                  : cookieStatus?.parse_error
+                    ? '格式异常'
+                    : cookieStatus?.configured
+                      ? `已生效 · ${cookieStatus.entry_count} 条`
+                      : '未配置'}
             </span>
           </div>
 
@@ -291,8 +306,11 @@ export function SettingsPage({
 
           {cookieStatus && !cookieStatus.writable ? (
             <p className="cookie-readonly-note">
-              当前由环境变量 <code className="mono">VIDNOTE_YTDLP_COOKIES_FILE</code>{' '}
-              只读托管（优先于网页配置）。如需改为在网页中上传或覆盖，请先移除该环境变量并重启服务。
+              {cookieStatus.env_missing
+                ? '环境变量 VIDNOTE_YTDLP_COOKIES_FILE 已设置，但指向的文件当前不存在或不可读；请检查容器挂载路径，或移除该环境变量后改用网页管理。'
+                : cookieStatus.parse_error
+                  ? '环境变量 VIDNOTE_YTDLP_COOKIES_FILE 指向的文件无法按 Netscape cookies.txt 解析或超过 512 KiB，请检查宿主机挂载文件。'
+                  : '当前由环境变量 VIDNOTE_YTDLP_COOKIES_FILE 只读托管（优先于网页配置）。如需改为在网页中上传或覆盖，请先移除该环境变量并重启服务。'}
             </p>
           ) : (
             <>
@@ -367,6 +385,7 @@ export function SettingsPage({
                 value={cookieText}
                 disabled={cookieBusy}
                 onChange={(e) => {
+                  fileReadSeqRef.current += 1;
                   setStagedFile(null);
                   setCookieError('');
                   setCookieText(e.target.value);

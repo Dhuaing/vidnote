@@ -62,6 +62,7 @@ export function App() {
 
   const [authEmail, setAuthEmail] = useState('');
   const [linkBusy, setLinkBusy] = useState(false);
+  const linkDraftKeyRef = useRef<{ sig: string; key: string } | null>(null);
   const epochRef = useRef(0);
 
   const notify = useCallback((message: string, kind: 'success' | 'error' | 'info' = 'success') => {
@@ -204,9 +205,17 @@ export function App() {
   const handleSubmitLink = useCallback(
     async (payload: LinkSubmitPayload): Promise<boolean> => {
       if (linkBusy || expired || !api.submitLink) return false;
+      const sig = JSON.stringify([payload.mode, payload.text.trim(), payload.max_videos ?? null]);
+      if (!linkDraftKeyRef.current || linkDraftKeyRef.current.sig !== sig) {
+        linkDraftKeyRef.current = { sig, key: crypto.randomUUID() };
+      }
+      const idemKey = linkDraftKeyRef.current.key;
+      const startEpoch = epochRef.current;
       setLinkBusy(true);
       try {
-        const res = await api.submitLink(payload, crypto.randomUUID());
+        const res = await api.submitLink(payload, idemKey);
+        if (epochRef.current !== startEpoch) return false;
+        linkDraftKeyRef.current = null;
         epochRef.current += 1;
         queuedRefreshRef.current = true;
         await reloadJobs();
@@ -228,6 +237,7 @@ export function App() {
         );
         return true;
       } catch (err) {
+        if (epochRef.current !== startEpoch) return false;
         notify(
           err instanceof ApiError
             ? withResetHint(err.message, err.details)
@@ -364,10 +374,12 @@ export function App() {
       />
     );
   } else if (/^tasks\/[^/]+$/.test(routeState.path)) {
+    const taskId = decodeURIComponent(routeState.path.slice(6));
     mainContent = (
       <TaskDetailPage
+        key={taskId}
         api={api}
-        jobId={decodeURIComponent(routeState.path.slice(6))}
+        jobId={taskId}
         jobs={jobs}
         busyJobs={busyJobs}
         canManageCookies={Boolean(

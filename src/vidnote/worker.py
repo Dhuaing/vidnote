@@ -92,7 +92,7 @@ def build_worker(engine, *, config_root: Path, media_root: Path, data_root: Path
     store_media = PrivateMediaStore(media_root)
     url_policy = url_ingest_policy_from_environment()
     resolved_data_root = (data_root or (config_root / "data")).resolve()
-    hosted_mode = os.environ.get("VIDNOTE_HOSTED_ACCOUNTS", "").strip().lower() in ("1", "true", "yes")
+    hosted_mode = os.environ.get("VIDNOTE_HOSTED_ACCOUNTS", "").strip().lower() in ("1", "true", "yes", "on")
 
     def url_fetcher(job, source_url: str, ctx) -> str:
         import tempfile
@@ -132,8 +132,10 @@ def build_worker(engine, *, config_root: Path, media_root: Path, data_root: Path
     if quota is not None:
         store = QuotaSettlingStore(store, quota)  # type: ignore[assignment]
     store = PauseAwareStore(store, abuse_from_environment(engine))  # type: ignore[assignment]
-    return JobWorker(store, authorize=artifacts.authorize,
-                     pipelines={"upload": pipeline.stages(), "url": url_pipeline.stages()})
+    pipelines = {"upload": pipeline.stages()}
+    if url_policy.enabled:
+        pipelines["url"] = url_pipeline.stages()
+    return JobWorker(store, authorize=artifacts.authorize, pipelines=pipelines)
 
 
 class QuotaSettlingStore:
@@ -145,6 +147,15 @@ class QuotaSettlingStore:
 
     def claim_next(self, **kwargs):
         self._claimed = self._store.claim_next(**kwargs)
+        exhausted = getattr(self._store, "pop_last_exhausted", lambda: None)()
+        if exhausted is not None:
+            try:
+                self._quota.release(
+                    workspace_id=exhausted["workspace_id"],
+                    job_id=exhausted["id"],
+                )
+            except Exception:
+                log.warning("QUOTA_SETTLEMENT_PENDING job=%s", exhausted["id"])
         return self._claimed
 
     def heartbeat(self, **kwargs):
@@ -156,6 +167,7 @@ class QuotaSettlingStore:
         self._claimed = None
         if row is None or job is None:
             return row
+        final_status = str(row.get("status") or kwargs["status"])
         try:
             fresh = self._store.get_owned(
                 workspace_id=job["workspace_id"], job_id=job["id"]
@@ -169,7 +181,7 @@ class QuotaSettlingStore:
             )
             self._quota.settle_job(
                 workspace_id=job["workspace_id"], job_id=job["id"],
-                status=str(kwargs["status"]), media_seconds=media_seconds,
+                status=final_status, media_seconds=media_seconds,
                 provider=provider,
                 amount_microunits=asr_cost_microunits(
                     provider=provider, audio_seconds=billed_seconds

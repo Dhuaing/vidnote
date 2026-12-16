@@ -114,42 +114,44 @@ describe('App 轮询韧性', () => {
     vi.useFakeTimers();
     const original = DemoApi.prototype.listJobs;
     let calls = 0;
-    vi.spyOn(DemoApi.prototype, 'listJobs').mockImplementation(function (this: DemoApi) {
+    const spy = vi.spyOn(DemoApi.prototype, 'listJobs').mockImplementation(function (this: DemoApi) {
       calls += 1;
       if (calls === 2) return Promise.reject(new Error('网络中断'));
       return original.call(this);
     });
+    try {
+      window.location.hash = '#/overview';
+      render(<App />);
 
-    window.location.hash = '#/overview';
-    render(<App />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1500);
+      });
+      expect(calls).toBe(1);
 
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500);
-    });
-    expect(calls).toBe(1);
+      // 第二次刷新失败
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12000);
+      });
+      expect(calls).toBeGreaterThanOrEqual(2);
+      const afterFailure = calls;
 
-    // 第二次刷新失败
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(12000);
-    });
-    expect(calls).toBeGreaterThanOrEqual(2);
-    const afterFailure = calls;
+      // 关键回归：失败之后必须继续安排下一次轮询
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12000);
+      });
+      expect(calls).toBeGreaterThan(afterFailure);
 
-    // 关键回归：失败之后必须继续安排下一次轮询
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(12000);
-    });
-    expect(calls).toBeGreaterThan(afterFailure);
-
-    // 切回前台立即补一次
-    const beforeVisible = calls;
-    await act(async () => {
-      document.dispatchEvent(new Event('visibilitychange'));
-      await vi.advanceTimersByTimeAsync(1000);
-    });
-    expect(calls).toBeGreaterThan(beforeVisible);
-
-    vi.useRealTimers();
+      // 切回前台立即补一次
+      const beforeVisible = calls;
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+      expect(calls).toBeGreaterThan(beforeVisible);
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -349,6 +351,11 @@ describe('自部署平台 Cookie 管理与错误引导', () => {
       fireEvent(window, new HashChangeEvent('hashchange'));
       const gotoSettings = await screen.findByRole('link', { name: '去设置页配置 Cookie' });
       expect(gotoSettings).toHaveAttribute('href', '#/settings');
+
+      // 切换到不存在的任务 ID 时不得残留旧任务详情，应展示 404 错误
+      window.location.hash = '#/tasks/nonexistent-job-id';
+      fireEvent(window, new HashChangeEvent('hashchange'));
+      expect(await screen.findByText(/当前服务未提供此功能或记录已移除/)).toBeInTheDocument();
     } finally {
       vi.unstubAllGlobals();
       window.history.replaceState(null, '', prevUrl);

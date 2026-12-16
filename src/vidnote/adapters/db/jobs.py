@@ -166,7 +166,16 @@ class JobRepository:
         )
         with self._engine.begin() as conn:
             row = conn.execute(stmt).mappings().one_or_none()
+        if row is not None and row["status"] == "failed":
+            self._last_exhausted = row_dict(row)
+            return None
+        self._last_exhausted = None
         return row_dict(row) if row is not None and row["status"] == "running" else None
+
+    def pop_last_exhausted(self) -> dict[str, Any] | None:
+        item = getattr(self, "_last_exhausted", None)
+        self._last_exhausted = None
+        return item
 
     def heartbeat(
         self,

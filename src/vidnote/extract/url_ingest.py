@@ -31,7 +31,7 @@ import sys
 import tempfile
 import time
 from typing import Callable
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 import urllib.error
 import urllib.request
 
@@ -47,11 +47,16 @@ _BLOCKED_EXACT_HOSTS = frozenset({"localhost", "metadata.google.internal", "meta
 _CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
 _MAX_DISCOVER_STDOUT_BYTES = 16 * 1024 * 1024  # 16 MiB cap on --dump-single-json
 _MAX_STDERR_BYTES = 64 * 1024                  # 64 KiB cap on diagnostic stderr
+_MAX_STDERR_FILE_BYTES = 4 * 1024 * 1024       # 4 MiB hard cap on temp stderr file
+_MAX_INFO_JSON_BYTES = 2 * 1024 * 1024         # 2 MiB cap on yt-dlp .info.json
 MANAGED_COOKIES_FILENAME = "ytdlp_cookies.txt"
 MAX_COOKIES_BYTES = 512 * 1024                 # 512 KiB max uploaded cookies.txt
 MAX_COOKIE_LINES = 8000
 _COOKIE_DOMAIN_RE = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")
 _COOKIE_EXPIRES_RE = re.compile(r"^-?\d+(?:\.\d+)?$")
+_DOUYIN_SHARE_VIDEO_RE = re.compile(r"/share/video/(\d+)")
+_DOUYIN_NOTE_RE = re.compile(r"/(?:note|video)/(\d+)")
+_INTERMEDIATE_STREAM_RE = re.compile(r"\.f\d+\.mp4$", re.IGNORECASE)
 _TWO_PART_SUFFIXES = frozenset({
     "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
     "co.uk", "co.jp", "co.kr", "com.hk", "com.tw", "com.au",
@@ -218,18 +223,17 @@ def parse_netscape_cookies(content: str) -> tuple[str, list[dict[str, object]], 
 
     counts: Counter[str] = Counter()
     entry_count = 0
-    has_header = False
+    out_lines: list[str] = ["# Netscape HTTP Cookie File"]
 
     for lineno, line in enumerate(lines, start=1):
         stripped = line.strip()
         if not stripped:
             continue
+        is_http_only = False
         if stripped.startswith("#HttpOnly_"):
+            is_http_only = True
             body = line[len("#HttpOnly_"):] if line.startswith("#HttpOnly_") else stripped[len("#HttpOnly_"):]
         elif stripped.startswith("#"):
-            low = stripped.lower()
-            if "netscape http cookie file" in low or "http cookie file" in low:
-                has_header = True
             continue
         else:
             body = line
@@ -241,7 +245,7 @@ def parse_netscape_cookies(content: str) -> tuple[str, list[dict[str, object]], 
                 code="INVALID_COOKIES",
                 status=422,
             )
-        domain, include_sub, path, secure, expires, name, _value = parts
+        domain, include_sub, path, secure, expires, name, value = parts
         clean_domain = domain.strip()
         if not clean_domain or not _COOKIE_DOMAIN_RE.match(clean_domain):
             raise UrlIngestRejected(
@@ -249,7 +253,8 @@ def parse_netscape_cookies(content: str) -> tuple[str, list[dict[str, object]], 
                 code="INVALID_COOKIES",
                 status=422,
             )
-        if include_sub.strip().upper() not in ("TRUE", "FALSE"):
+        norm_sub = include_sub.strip().upper()
+        if norm_sub not in ("TRUE", "FALSE"):
             raise UrlIngestRejected(
                 f"cookies.txt 第 {lineno} 行子域标记无效。",
                 code="INVALID_COOKIES",
@@ -261,26 +266,54 @@ def parse_netscape_cookies(content: str) -> tuple[str, list[dict[str, object]], 
                 code="INVALID_COOKIES",
                 status=422,
             )
-        if secure.strip().upper() not in ("TRUE", "FALSE"):
+        norm_secure = secure.strip().upper()
+        if norm_secure not in ("TRUE", "FALSE"):
             raise UrlIngestRejected(
                 f"cookies.txt 第 {lineno} 行安全标记无效。",
                 code="INVALID_COOKIES",
                 status=422,
             )
-        if expires.strip() and not _COOKIE_EXPIRES_RE.match(expires.strip()):
+        raw_exp = expires.strip()
+        if raw_exp and not _COOKIE_EXPIRES_RE.match(raw_exp):
             raise UrlIngestRejected(
                 f"cookies.txt 第 {lineno} 行过期时间戳无效。",
                 code="INVALID_COOKIES",
                 status=422,
             )
-        if not name.strip() or any(ch.isspace() for ch in name):
+        if any(ch.isspace() for ch in name) or (not name and not value):
             raise UrlIngestRejected(
                 f"cookies.txt 第 {lineno} 行 Cookie 名称无效。",
                 code="INVALID_COOKIES",
                 status=422,
             )
 
-        canonical = _canonical_cookie_domain(clean_domain)
+        # Canonicalize to strict MozillaCookieJar / YoutubeDLCookieJar invariants:
+        #   assert (include_sub == "TRUE") == domain.startswith(".")
+        #   non-negative integer expires; column-0 #HttpOnly_ prefix.
+        if norm_sub == "TRUE" and not clean_domain.startswith("."):
+            norm_domain = "." + clean_domain
+        elif norm_sub == "FALSE" and clean_domain.startswith("."):
+            norm_domain = clean_domain.lstrip(".")
+        else:
+            norm_domain = clean_domain
+        if not norm_domain:
+            raise UrlIngestRejected(
+                f"cookies.txt 第 {lineno} 行域名无效。",
+                code="INVALID_COOKIES",
+                status=422,
+            )
+        if not raw_exp:
+            norm_expires = "0"
+        else:
+            exp_int = int(float(raw_exp))
+            norm_expires = str(exp_int if exp_int > 0 else 0)
+
+        prefix = "#HttpOnly_" if is_http_only else ""
+        out_lines.append(
+            f"{prefix}{norm_domain}\t{norm_sub}\t{path}\t{norm_secure}\t{norm_expires}\t{name}\t{value}"
+        )
+
+        canonical = _canonical_cookie_domain(norm_domain)
         if canonical:
             counts[canonical] += 1
         entry_count += 1
@@ -292,9 +325,13 @@ def parse_netscape_cookies(content: str) -> tuple[str, list[dict[str, object]], 
             status=422,
         )
 
-    normalized = cleaned.rstrip("\n") + "\n"
-    if not has_header:
-        normalized = "# Netscape HTTP Cookie File\n" + normalized
+    normalized = "\n".join(out_lines) + "\n"
+    if len(normalized.encode("utf-8")) > MAX_COOKIES_BYTES:
+        raise UrlIngestRejected(
+            "Cookie 文件规范化后超过 512 KiB 上限，请仅导出所需视频平台的 Cookie。",
+            code="COOKIES_TOO_LARGE",
+            status=413,
+        )
 
     domains: list[dict[str, object]] = [
         {"domain": dom, "count": cnt}
@@ -315,26 +352,33 @@ def cookies_status_summary(*, data_root: Path | None, allow_managed: bool = True
             "domains": [],
             "entry_count": 0,
             "updated_at": None,
+            "env_missing": source == "env",
+            "parse_error": False,
         }
     domains: list[dict[str, object]] = []
     entry_count = 0
     updated_at: str | None = None
+    parse_error = False
     try:
         stat = path.stat()
         updated_at = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
         if stat.st_size <= MAX_COOKIES_BYTES:
             raw = path.read_text(encoding="utf-8", errors="replace")
             _, domains, entry_count = parse_netscape_cookies(raw)
+        else:
+            parse_error = True
     except Exception:
         # Never crash status inspection on an operator-supplied env file.
-        domains, entry_count = [], 0
+        domains, entry_count, parse_error = [], 0, True
     return {
-        "configured": True,
+        "configured": not parse_error,
         "source": source,
         "writable": writable,
         "domains": domains,
         "entry_count": entry_count,
         "updated_at": updated_at,
+        "env_missing": False,
+        "parse_error": parse_error,
     }
 
 
@@ -480,7 +524,8 @@ def validate_public_url(
     if host in _BLOCKED_EXACT_HOSTS or any(host.endswith(suf) for suf in _BLOCKED_HOST_SUFFIXES):
         raise UrlIngestRejected("拒绝访问本机或内网地址。", code="UNSAFE_URL", status=422)
 
-    # Reject literal private/loopback/metadata IPs even when resolve_dns=False.
+    # Reject single-label internal hostnames (e.g. Docker service "postgres"/"web")
+    # and non-canonical numeric IPv4 literals (e.g. 2130706433, 0x7f000001, 127.1).
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -489,6 +534,19 @@ def validate_public_url(
         is_literal_ip = True
         if _is_blocked_ip(host):
             raise UrlIngestRejected("拒绝访问内网或保留 IP 地址。", code="UNSAFE_URL", status=422)
+
+    if not is_literal_ip:
+        try:
+            packed = socket.inet_aton(host)
+        except OSError:
+            packed = None
+        if packed is not None:
+            dotted = socket.inet_ntoa(packed)
+            is_literal_ip = True
+            if _is_blocked_ip(dotted):
+                raise UrlIngestRejected("拒绝访问内网或保留 IP 地址。", code="UNSAFE_URL", status=422)
+        elif "." not in host:
+            raise UrlIngestRejected("拒绝访问单标签内网主机名。", code="UNSAFE_URL", status=422)
 
     if resolve_dns and not is_literal_ip:
         try:
@@ -520,6 +578,26 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def canonicalize_platform_url(url: str) -> str:
+    """Normalize common platform share/modal URLs to canonical video URLs yt-dlp handles."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host.endswith("iesdouyin.com"):
+        m = _DOUYIN_SHARE_VIDEO_RE.search(parts.path or "")
+        if m:
+            return f"https://www.douyin.com/video/{m.group(1)}"
+    if host in ("douyin.com", "www.douyin.com", "m.douyin.com"):
+        qs = parse_qs(parts.query)
+        modal_ids = qs.get("modal_id") or qs.get("vid") or []
+        for raw_id in modal_ids:
+            if raw_id.isdigit():
+                return f"https://www.douyin.com/video/{raw_id}"
+        m = _DOUYIN_NOTE_RE.search(parts.path or "")
+        if m:
+            return f"https://www.douyin.com/video/{m.group(1)}"
+    return url
+
+
 def resolve_safe_redirects(
     url: str,
     *,
@@ -529,7 +607,7 @@ def resolve_safe_redirects(
 ) -> str:
     """Follow short-link redirects manually while enforcing SSRF checks on every hop."""
     current = validate_public_url(url, resolve_dns=True, resolver=resolver)
-    opener = urllib.request.build_opener(_NoRedirect())
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -537,26 +615,35 @@ def resolve_safe_redirects(
         )
     }
     for _ in range(max_hops):
-        req = urllib.request.Request(current, headers=headers, method="HEAD")
-        try:
-            with opener.open(req, timeout=timeout):
-                return current
-        except urllib.error.HTTPError as exc:
-            if exc.code in (301, 302, 303, 307, 308):
-                location = exc.headers.get("Location")
-                if not location:
-                    return current
-                next_url = urljoin(current, location.strip())
-                # MUST NOT be swallowed: an SSRF redirect must abort immediately.
-                current = validate_public_url(next_url, resolve_dns=True, resolver=resolver)
-                continue
-            # Some sites reject HEAD (405/403) while yt-dlp handles GET cleanly.
-            return current
-        except UrlIngestRejected:
-            raise
-        except (urllib.error.URLError, OSError, TimeoutError):
-            # Network reset/timeout on HEAD: fall through with already-validated URL.
-            return current
+        redirected = False
+        for method in ("HEAD", "GET"):
+            req_headers = dict(headers)
+            if method == "GET":
+                req_headers["Range"] = "bytes=0-0"
+            req = urllib.request.Request(current, headers=req_headers, method=method)
+            try:
+                with opener.open(req, timeout=timeout):
+                    return canonicalize_platform_url(current)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (301, 302, 303, 307, 308):
+                    location = exc.headers.get("Location")
+                    if not location:
+                        return canonicalize_platform_url(current)
+                    next_url = urljoin(current, location.strip())
+                    # MUST NOT be swallowed: an SSRF redirect must abort immediately.
+                    current = validate_public_url(next_url, resolve_dns=True, resolver=resolver)
+                    redirected = True
+                    break
+                if method == "HEAD" and exc.code in (400, 403, 405, 501):
+                    # Some short-link hosts (e.g. v.douyin.com, b23.tv) reject HEAD; retry GET.
+                    continue
+                return canonicalize_platform_url(current)
+            except UrlIngestRejected:
+                raise
+            except (urllib.error.URLError, OSError, TimeoutError):
+                return canonicalize_platform_url(current)
+        if redirected:
+            continue
     raise UrlIngestRejected("链接重定向次数过多，已中止访问。", code="UNSAFE_URL", status=422)
 
 
@@ -565,22 +652,46 @@ def _clean_env() -> dict[str, str]:
 
 
 def _kill_proc(proc: subprocess.Popen) -> None:
-    if os.name == "nt":
-        subprocess.run(
-            ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=10,
-        )
-    else:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+    try:
+        if os.name == "nt":
+            if proc.poll() is None:
+                subprocess.run(
+                    ["taskkill.exe", "/PID", str(proc.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                )
+        else:
+            try:
+                # Always signal the entire POSIX process group to reap any stray ffmpeg grandchild.
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+    except Exception:
+        pass
     try:
         proc.wait(timeout=10)
     except Exception:
         pass
+
+
+def _copy_cookies_snapshot(cookies_file: Path, dest: Path) -> bool:
+    """Copy cookies file to a disposable 0600 snapshot, tolerating brief Windows replace races."""
+    for attempt in range(3):
+        try:
+            shutil.copyfile(cookies_file, dest)
+            try:
+                os.chmod(dest, 0o600)
+            except OSError:
+                pass
+            return True
+        except FileNotFoundError:
+            return False
+        except PermissionError:
+            if attempt == 2:
+                return False
+            time.sleep(0.05)
+    return False
 
 
 def _dir_bytes(path: Path) -> int:
@@ -606,23 +717,22 @@ def _run_ytdlp(
     cookies_file: Path | None = None,
     watch_dir: Path | None = None,
     max_dir_bytes: int | None = None,
+    temp_root: Path | None = None,
 ) -> tuple[int, str, str]:
     """Run yt-dlp with file-backed stdout/stderr (no OS pipe deadlock) and disk bounds."""
-    with tempfile.TemporaryDirectory(prefix="ytdlp-io-") as io_dir:
+    if temp_root is not None:
+        temp_root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(prefix="ytdlp-io-", dir=temp_root) as io_dir:
         io_root = Path(io_dir)
         stdout_path = io_root / "stdout.txt"
         stderr_path = io_root / "stderr.txt"
         cmd = [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-exec", "--no-warnings"]
-        if cookies_file is not None and cookies_file.is_file():
-            # Copy read-only secret cookies to a disposable temp copy so yt-dlp's
-            # save-on-exit never fails with PermissionError or mutates /run/secrets.
+        if cookies_file is not None:
+            # Copy cookies to a disposable 0600 snapshot so yt-dlp's save-on-exit
+            # never fails with PermissionError or mutates operator/managed files.
             tmp_cookies = io_root / "cookies.txt"
-            shutil.copyfile(cookies_file, tmp_cookies)
-            try:
-                os.chmod(tmp_cookies, 0o600)
-            except OSError:
-                pass
-            cmd += ["--cookies", str(tmp_cookies)]
+            if _copy_cookies_snapshot(cookies_file, tmp_cookies):
+                cmd += ["--cookies", str(tmp_cookies)]
         cmd.extend(args)
 
         out_fh = stdout_path.open("wb") if capture_stdout else None
@@ -650,10 +760,25 @@ def _run_ytdlp(
                             code="URL_TOO_LARGE",
                             status=413,
                         )
+                try:
+                    if capture_stdout and stdout_path.stat().st_size > _MAX_DISCOVER_STDOUT_BYTES:
+                        raise UrlIngestRejected(
+                            "合集元数据体积过大，请缩小采集条数上限或改用单条视频链接。",
+                            code="URL_FETCH_FAILED",
+                            status=422,
+                        )
+                    if stderr_path.stat().st_size > _MAX_STDERR_FILE_BYTES:
+                        raise UrlIngestRejected(
+                            "链接解析输出异常过大，已中止处理。",
+                            code="URL_FETCH_FAILED",
+                            status=422,
+                        )
+                except OSError:
+                    pass
                 time.sleep(0.1)
             rc = int(proc.returncode or 0)
         finally:
-            if proc is not None and proc.poll() is None:
+            if proc is not None:
                 _kill_proc(proc)
             if out_fh is not None:
                 out_fh.close()
@@ -692,6 +817,11 @@ def _friendly_fetch_error(stderr: str) -> tuple[str, str]:
     low = (stderr or "").lower()
     if "file is larger than max-filesize" in low or "max-filesize" in low:
         return "URL_TOO_LARGE", "目标视频超过 200MiB 大小限制"
+    if "does not look like a netscape" in low or "loaderror" in low:
+        return (
+            "URL_FETCH_FAILED",
+            "当前配置的 cookies.txt 无法被解析，请在「设置页」重新导出 Netscape 格式覆盖或先清除 Cookie",
+        )
     if "fresh cookies" in low or "login" in low or "cookies" in low or "sign in" in low:
         return (
             "URL_AUTH_REQUIRED",
@@ -716,12 +846,19 @@ def _iter_flat_entries(node: object):
         yield node
 
 
+def _is_tab_placeholder(item: dict) -> bool:
+    ie_key = str(item.get("ie_key") or item.get("extractor_key") or "").strip().lower()
+    return ie_key == "youtubetab" or str(item.get("_type") or "").strip().lower() == "playlist"
+
+
 def _extract_entry_url(item: dict) -> str:
+    if _is_tab_placeholder(item):
+        return ""
     raw = str(
         item.get("webpage_url") or item.get("original_url") or item.get("url") or ""
     ).strip()
     if raw.startswith(("http://", "https://")):
-        return raw
+        return canonicalize_platform_url(raw)
     # yt-dlp --flat-playlist emits bare video IDs for YouTube/Bilibili entries.
     vid = raw or str(item.get("id") or "").strip()
     ie_key = str(item.get("ie_key") or item.get("extractor_key") or "").strip().lower()
@@ -741,6 +878,7 @@ def discover_collection(
     timeout: float = 45.0,
     cookies_file: Path | None = None,
     resolve_redirects: bool = True,
+    _depth: int = 0,
 ) -> list[dict[str, str]]:
     """Expand a profile/playlist/collection URL into validated video entries."""
     safe_url = (
@@ -772,9 +910,10 @@ def discover_collection(
     except json.JSONDecodeError as exc:
         raise UrlIngestRejected("未能解析出视频列表，请检查链接是否有效。", code="URL_FETCH_FAILED", status=422) from exc
 
+    flat_items = list(_iter_flat_entries(payload))
     results: list[dict[str, str]] = []
     seen: set[str] = set()
-    for item in _iter_flat_entries(payload):
+    for item in flat_items:
         entry_url = _extract_entry_url(item)
         if not entry_url:
             continue
@@ -789,6 +928,28 @@ def discover_collection(
         results.append({"url": validated, "title": title})
         if max_videos is not None and max_videos > 0 and len(results) >= max_videos:
             break
+
+    # YouTube @handle channels emit 1-level YoutubeTab placeholders (/videos, /shorts)
+    # under --flat-playlist; follow the primary /videos tab once to get actual videos.
+    if not results and _depth == 0:
+        tab_urls = [
+            str(item.get("url") or item.get("webpage_url") or "").strip()
+            for item in flat_items
+            if _is_tab_placeholder(item)
+        ]
+        tab_urls = [u for u in tab_urls if u.startswith(("http://", "https://"))]
+        preferred = next((u for u in tab_urls if u.rstrip("/").endswith("/videos")), None) or (
+            tab_urls[0] if tab_urls else None
+        )
+        if preferred:
+            return discover_collection(
+                preferred,
+                max_videos=max_videos,
+                timeout=timeout,
+                cookies_file=cookies_file,
+                resolve_redirects=resolve_redirects,
+                _depth=1,
+            )
 
     if not results:
         raise UrlIngestRejected(
@@ -837,6 +998,7 @@ def download_video_url(
             cookies_file=cookies_file,
             watch_dir=dest_dir,
             max_dir_bytes=int(max_bytes * 2.5),
+            temp_root=dest_dir,
         )
     except TimeoutError as exc:
         raise RetryableJobError("video link download timed out") from exc
@@ -847,7 +1009,13 @@ def download_video_url(
         code, message = _friendly_fetch_error(err)
         raise UrlIngestRejected(message, code=code, status=422)
 
-    mp4_candidates = sorted(dest_dir.glob("video*.mp4"))
+    exact_mp4 = dest_dir / "video.mp4"
+    mp4_candidates = [exact_mp4] if exact_mp4.is_file() else [
+        p for p in sorted(dest_dir.glob("video*.mp4"))
+        if not _INTERMEDIATE_STREAM_RE.search(p.name)
+    ]
+    if not mp4_candidates:
+        mp4_candidates = sorted(dest_dir.glob("video*.mp4"))
     if not mp4_candidates:
         # Fallback if a video skipped download due to match-filter (e.g. live or > 2h)
         low_err = (err or "").lower()
@@ -874,9 +1042,10 @@ def download_video_url(
     info_files = sorted(dest_dir.glob("video*.info.json"))
     if info_files:
         try:
-            meta = json.loads(info_files[0].read_text(encoding="utf-8", errors="replace"))
-            title = str(meta.get("title") or meta.get("fulltitle") or "").strip()[:160]
-            webpage_url = str(meta.get("webpage_url") or safe_url).strip()[:512]
+            if info_files[0].stat().st_size <= _MAX_INFO_JSON_BYTES:
+                meta = json.loads(info_files[0].read_text(encoding="utf-8", errors="replace"))
+                title = str(meta.get("title") or meta.get("fulltitle") or "").strip()[:160]
+                webpage_url = str(meta.get("webpage_url") or safe_url).strip()[:512]
         except Exception:
             pass
         finally:

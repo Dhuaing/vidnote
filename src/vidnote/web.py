@@ -115,7 +115,10 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
     url_policy = url_ingest_policy_from_environment()
     discover_fn = url_discoverer or discover_collection
     validate_url_fn = url_validator or validate_public_url
-    resolved_data_root = (data_root or (media_root.resolve().parent / "data")).resolve()
+    media_parent = media_root.resolve().parent
+    default_data_root = media_parent if media_parent.name == "data" else (media_parent / "data")
+    resolved_data_root = (data_root or default_data_root).resolve()
+    discover_slots = threading.BoundedSemaphore(value=2)
     tasks = UploadTasks(engine, PrivateMediaStore(media_root), str(UUID(workspace_id)),
                         quota=quota, abuse=abuse)
     account_service = AccountDeletionService(engine, tasks.store)
@@ -283,6 +286,7 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             "UPLOAD_TIMEOUT": "上传超时，请重试", "UPLOAD_DISCONNECTED": "上传连接已中断",
             "INVALID_HEADERS": "上传参数无效", "REQUEST_FAILED": "服务暂不可用，请稍后重试",
             "CONFIRMATION_MISMATCH": "请完整输入账号邮箱以确认删除",
+            "PAYLOAD_TOO_LARGE": "请求体过大，请精简输入后重试",
         }.get(str(exc.detail), "请求未完成")}}, status_code=exc.status_code)
 
     @app.exception_handler(RequestValidationError)
@@ -322,9 +326,26 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                 conn.execute(select(1))
         return {"status": "ok"}
 
-    async def _payload(request: Request) -> dict:
+    async def _payload(request: Request, *, max_bytes: int = 128 * 1024) -> dict:
+        declared = request.headers.get("content-length")
+        if declared is not None:
+            try:
+                if int(declared) > max_bytes:
+                    raise HTTPException(413, "PAYLOAD_TOO_LARGE")
+            except ValueError:
+                raise HTTPException(422, "INVALID_PARAMETERS")
+        chunks: list[bytes] = []
+        received = 0
         try:
-            data = await request.json()
+            async for chunk in request.stream():
+                received += len(chunk)
+                if received > max_bytes:
+                    raise HTTPException(413, "PAYLOAD_TOO_LARGE")
+                chunks.append(chunk)
+        except ClientDisconnect:
+            raise HTTPException(400, "UPLOAD_DISCONNECTED")
+        try:
+            data = json.loads(b"".join(chunks).decode("utf-8"))
         except Exception:
             raise HTTPException(422, "INVALID_PARAMETERS")
         if not isinstance(data, dict):
@@ -528,15 +549,18 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
                     raise HTTPException(422, "INVALID_PARAMETERS")
             chunks: list[bytes] = []
             received = 0
-            async for chunk in request.stream():
-                received += len(chunk)
-                if received > max_body_bytes:
-                    raise UrlIngestRejected(
-                        "Cookie 文件超过 512 KiB 上限，请仅导出所需视频平台的 Cookie。",
-                        code="COOKIES_TOO_LARGE",
-                        status=413,
-                    )
-                chunks.append(chunk)
+            try:
+                async for chunk in request.stream():
+                    received += len(chunk)
+                    if received > max_body_bytes:
+                        raise UrlIngestRejected(
+                            "Cookie 文件超过 512 KiB 上限，请仅导出所需视频平台的 Cookie。",
+                            code="COOKIES_TOO_LARGE",
+                            status=413,
+                        )
+                    chunks.append(chunk)
+            except ClientDisconnect:
+                raise HTTPException(400, "UPLOAD_DISCONNECTED")
             try:
                 data = json.loads(b"".join(chunks).decode("utf-8"))
             except Exception:
@@ -693,13 +717,22 @@ def create_app(engine, *, media_root: Path, workspace_id: str,
             data_root=resolved_data_root,
             allow_managed=(not is_hosted),
         )
-        entries = await run_in_threadpool(
-            discover_fn,
-            clean_url,
-            max_videos=effective_max,
-            timeout=url_policy.discover_timeout_seconds,
-            cookies_file=cookies_path,
-        )
+        if not discover_slots.acquire(blocking=False):
+            raise UrlIngestRejected(
+                "当前正在解析其他合集链接，请稍候几秒后重试。",
+                code="DISCOVERY_BUSY",
+                status=429,
+            )
+        try:
+            entries = await run_in_threadpool(
+                discover_fn,
+                clean_url,
+                max_videos=effective_max,
+                timeout=url_policy.discover_timeout_seconds,
+                cookies_file=cookies_path,
+            )
+        finally:
+            discover_slots.release()
         if effective_max is not None:
             entries = entries[:effective_max]
 
@@ -885,7 +918,7 @@ def main(argv=None):
                         help="audit actor recorded by --pause/--resume (default cli)")
     args = parser.parse_args(argv)
     origin = args.origin or os.environ.get("VIDNOTE_ORIGIN", "").strip() or f"http://127.0.0.1:{args.port}"
-    hosted_enabled = os.environ.get("VIDNOTE_HOSTED_ACCOUNTS", "").strip().lower() in ("1", "true", "yes")
+    hosted_enabled = os.environ.get("VIDNOTE_HOSTED_ACCOUNTS", "").strip().lower() in ("1", "true", "yes", "on")
     if args.healthcheck:
         return probe_health(port=args.port, origin=origin, allow_public_https=hosted_enabled)
     if args.host not in ("127.0.0.1", "0.0.0.0"):

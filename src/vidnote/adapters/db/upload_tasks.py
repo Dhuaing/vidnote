@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import shutil
 from uuid import uuid4
 import time
 from uuid import UUID
@@ -188,7 +189,7 @@ class UploadTasks:
             rows = conn.execute(select(analysis_jobs).where(
                 analysis_jobs.c.workspace_id == self.workspace_id,
                 analysis_jobs.c.source_type.in_(WEB_SOURCE_TYPES),
-            ).order_by(analysis_jobs.c.created_at.desc()).limit(50)).mappings().all()
+            ).order_by(analysis_jobs.c.created_at.desc()).limit(200)).mappings().all()
         return [dict(row) for row in rows]
 
     def result(self, job_id):
@@ -279,19 +280,26 @@ class UploadTasks:
             self._last_sweep = time.monotonic()
 
     def reconcile_orphans(self):
+        now = time.time()
         for base in (self.store.root, self.store.root / ".work"):
+            is_work = base == self.store.root / ".work"
             parent = base / self.workspace_id
             if not parent.is_dir() or parent.is_symlink():
                 continue
             for directory in parent.iterdir():
                 try:
                     jid = str(UUID(directory.name))
-                    if not directory.is_dir() or directory.is_symlink() or directory.stat().st_mtime >= time.time() - 7 * 86400:
+                    if not directory.is_dir() or directory.is_symlink():
                         continue
+                    mtime = directory.stat().st_mtime
                     with self.engine.connect() as conn:
-                        exists = conn.execute(select(analysis_jobs.c.id).where(analysis_jobs.c.id == jid)).first()
-                    if not exists:
+                        row = conn.execute(select(analysis_jobs.c.status).where(
+                            analysis_jobs.c.id == jid
+                        )).mappings().one_or_none()
+                    if row is None and mtime < now - 7 * 86400:
                         self.store.remove_job_files(self.workspace_id, jid)
+                    elif is_work and row is not None and row["status"] in ("failed", "cancelled", "succeeded") and mtime < now - 3600:
+                        shutil.rmtree(directory, ignore_errors=True)
                 except (ValueError, OSError):
                     continue
 
@@ -319,6 +327,27 @@ class UploadTasks:
             except OSError:
                 continue
         self.store.clear_stale_incoming()
+        if time.monotonic() - self._last_sweep > 300:
+            self._reconcile_deleted_workspaces()
+            self._last_sweep = time.monotonic()
+
+    def _reconcile_deleted_workspaces(self) -> None:
+        """Sweep orphan media/.work trees left after active-job account deletion."""
+        now = time.time()
+        for base in (self.store.root, self.store.root / ".work"):
+            if not base.is_dir() or base.is_symlink():
+                continue
+            for entry in base.iterdir():
+                try:
+                    ws_id = str(UUID(entry.name))
+                    if not entry.is_dir() or entry.is_symlink() or entry.stat().st_mtime >= now - 300:
+                        continue
+                    with self.engine.connect() as conn:
+                        exists = conn.execute(select(workspaces.c.id).where(workspaces.c.id == ws_id)).first()
+                    if not exists:
+                        self.store.remove_workspace_tree(ws_id)
+                except (ValueError, OSError):
+                    continue
 
     def _workspace_tasks(self, workspace_id: str) -> "UploadTasks":
         # Bounded by the number of workspaces (invite-only beta scale); if the

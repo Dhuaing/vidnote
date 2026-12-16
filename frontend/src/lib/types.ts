@@ -67,6 +67,8 @@ export interface CookiesStatus {
   domains: CookieDomainSummary[];
   entry_count: number;
   updated_at: string | null;
+  env_missing?: boolean;
+  parse_error?: boolean;
 }
 
 export interface SourcePoint {

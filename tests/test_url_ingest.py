@@ -660,6 +660,192 @@ def test_selfhosted_cookies_web_api_and_discover_wiring(tmp_path, monkeypatch):
         assert del_res.status_code == 200
         assert del_res.json()["configured"] is False
         assert not (data_root / ui.MANAGED_COOKIES_FILENAME).exists()
+
+        # Oversized JSON body on /api/links is rejected 413 before parsing huge payloads.
+        huge_body = '{"text":"https://www.bilibili.com/video/BV1xx","pad":"' + ("a" * (140 * 1024)) + '"}'
+        too_big = client.post(
+            "/api/links",
+            content=huge_body.encode("utf-8"),
+            headers={
+                "Origin": "http://127.0.0.1:8001",
+                "X-CSRF-Token": csrf,
+                "Content-Type": "application/json",
+            },
+        )
+        assert too_big.status_code == 413
+    finally:
+        engine.dispose()
+        with admin.begin() as conn:
+            conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+def test_canonical_cookies_load_cleanly_in_ytdlp_cookiejar(tmp_path):
+    """Real yt-dlp YoutubeDLCookieJar must load our canonicalized cookies without LoadError."""
+    from yt_dlp.cookies import YoutubeDLCookieJar
+
+    tricky_raw = (
+        "\n"
+        "# leading comment before header\n"
+        "# netscape http cookie file\n"
+        "douyin.com\ttrue\t/\ttrue\t-1\tsessionid\tval1\n"
+        ".www.douyin.com\tfalse\t/\tfalse\t1799999999.9\tttwid\tval2\n"
+        "  #HttpOnly_.bilibili.com\tTRUE\t/\tTRUE\t\tSESSDATA\tval3\n"
+        ".youtube.com\tTRUE\t/\tFALSE\t0\t\tnameless-val\n"
+    )
+    normalized, domains, count = ui.parse_netscape_cookies(tricky_raw)
+    assert count == 4
+    assert normalized.startswith("# Netscape HTTP Cookie File\n")
+    cookie_path = tmp_path / "canonical.txt"
+    cookie_path.write_text(normalized, encoding="utf-8")
+
+    jar = YoutubeDLCookieJar(str(cookie_path))
+    jar.load(ignore_discard=True, ignore_expires=True)
+    loaded = list(jar)
+    assert len(loaded) == 4
+    assert any(c.name == "sessionid" and c.domain == ".douyin.com" and c.secure for c in loaded)
+    assert any(c.name == "SESSDATA" and c.domain == ".bilibili.com" for c in loaded)
+
+    # LoadError stderr must NOT be misclassified as platform URL_AUTH_REQUIRED.
+    code, msg = ui._friendly_fetch_error("http.cookiejar.LoadError: 'cookies.txt' does not look like a Netscape format cookies file")
+    assert code == "URL_FETCH_FAILED"
+    assert "cookies.txt" in msg
+
+
+def test_douyin_canonicalization_nonstandard_ssrf_and_youtube_tab_expansion(monkeypatch):
+    # Douyin mobile share & web modal URLs canonicalize to yt-dlp-supported /video/<id>.
+    assert (
+        ui.canonicalize_platform_url("https://www.iesdouyin.com/share/video/740001234567890/?region=CN")
+        == "https://www.douyin.com/video/740001234567890"
+    )
+    assert (
+        ui.canonicalize_platform_url("https://www.douyin.com/jingxuan?modal_id=740001234567890&foo=1")
+        == "https://www.douyin.com/video/740001234567890"
+    )
+
+    # Non-canonical IPv4 and single-label Docker hostnames blocked even with resolve_dns=False.
+    for tricky in (
+        "http://2130706433/",
+        "http://0x7f000001/",
+        "http://127.1/",
+        "http://postgres:5432/",
+        "http://web:8001/healthz",
+    ):
+        with pytest.raises(UrlIngestRejected) as exc_info:
+            validate_public_url(tricky, resolve_dns=False)
+        assert exc_info.value.code == "UNSAFE_URL", tricky
+
+    # HEAD 405 must fall back to GET so GET-only SSRF redirects cannot bypass validation.
+    import urllib.error
+
+    class _FakeOpener:
+        def open(self, req, timeout=10.0):
+            if req.get_method() == "HEAD":
+                raise urllib.error.HTTPError(req.full_url, 405, "Method Not Allowed", {}, None)
+            raise urllib.error.HTTPError(
+                req.full_url, 302, "Found", {"Location": "http://169.254.169.254/latest/meta-data/"}, None
+            )
+
+    monkeypatch.setattr("urllib.request.build_opener", lambda *a, **kw: _FakeOpener())
+    with pytest.raises(UrlIngestRejected) as redir_exc:
+        ui.resolve_safe_redirects("https://v.douyin.com/head405/", resolver=lambda h, p: ["93.184.216.34"])
+    assert redir_exc.value.code == "UNSAFE_URL"
+
+    # YouTube @handle 1-level YoutubeTab placeholders auto-expand /videos once.
+    calls: list[list[str]] = []
+
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            return (
+                0,
+                '{"_type":"playlist","entries":['
+                '{"_type":"url","url":"https://www.youtube.com/@demo/videos","ie_key":"YoutubeTab"},'
+                '{"_type":"url","url":"https://www.youtube.com/@demo/shorts","ie_key":"YoutubeTab"}'
+                ']}',
+                "",
+            )
+        return (
+            0,
+            '{"_type":"playlist","entries":['
+            '{"id":"vid12345678","ie_key":"Youtube","title":"Real Video 1"}'
+            ']}',
+            "",
+        )
+
+    monkeypatch.setattr(ui, "_run_ytdlp", fake_run)
+    monkeypatch.setattr(
+        ui,
+        "validate_public_url",
+        lambda u, resolve_dns=True, resolver=None: validate_public_url(
+            u, resolve_dns=resolve_dns, resolver=lambda h, p: ["93.184.216.34"]
+        ),
+    )
+    entries = ui.discover_collection(
+        "https://www.youtube.com/@demo",
+        max_videos=5,
+        resolve_redirects=False,
+    )
+    assert len(calls) == 2
+    assert calls[1][-1] == "https://www.youtube.com/@demo/videos"
+    assert entries == [{"url": "https://www.youtube.com/watch?v=vid12345678", "title": "Real Video 1"}]
+
+
+def test_quota_released_on_attempts_exhausted_and_lease_expiry():
+    """RetryableJobError hitting max_attempts MUST release monthly quota reservation."""
+    pg_url = os.environ.get("VIDNOTE_TEST_PG_URL", "").strip()
+    if not pg_url:
+        pytest.skip("set VIDNOTE_TEST_PG_URL to run PostgreSQL quota exhaustion test")
+
+    from datetime import datetime, timedelta, timezone
+    from vidnote.quota import QuotaPolicy, QuotaService
+    from vidnote.worker import QuotaSettlingStore
+
+    schema = f"test_qleak_{uuid4().hex[:10]}"
+    admin = make_postgres_engine(pg_url)
+    with admin.begin() as conn:
+        conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+    engine = make_postgres_engine(pg_url, connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        create_schema(engine)
+        user = UserRepository(engine).create(email="qleak@example.com", password_hash="x")
+        ws = WorkspaceRepository(engine).create(owner_user_id=user["id"], name="QLeak")
+        quota = QuotaService(engine, QuotaPolicy(monthly_minutes=120, reserve_minutes=120))
+        repo = JobRepository(engine, max_attempts=2)
+        settling = QuotaSettlingStore(repo, quota)
+
+        now = datetime.now(timezone.utc)
+        # Job 1: exhaust via RetryableJobError on attempt 2 (finish called with status='retrying').
+        j1, _ = repo.create(workspace_id=ws["id"], created_by=user["id"], source_type="url", idempotency_key="k1")
+        with engine.begin() as conn:
+            quota.record(conn, workspace_id=ws["id"], job_id=j1["id"], reserved_seconds=7200, now=now)
+        assert quota.summary(workspace_id=ws["id"], now=now)["used_minutes"] == 120
+
+        # Attempt 1 -> retrying (keeps reservation)
+        claimed1 = settling.claim_next(lease_until=now + timedelta(seconds=60), now=now)
+        assert claimed1 is not None and claimed1["attempts"] == 1
+        settling.finish(job_id=j1["id"], attempt=1, status="retrying", retry_at=now + timedelta(seconds=5), error_code="TRANSIENT_FAILURE", now=now)
+        assert quota.summary(workspace_id=ws["id"], now=now)["used_minutes"] == 120
+
+        # Attempt 2 -> finish(..., status='retrying') promotes to failed ATTEMPTS_EXHAUSTED -> MUST release!
+        t2 = now + timedelta(seconds=10)
+        claimed2 = settling.claim_next(lease_until=t2 + timedelta(seconds=60), now=t2)
+        assert claimed2 is not None and claimed2["attempts"] == 2
+        settling.finish(job_id=j1["id"], attempt=2, status="retrying", retry_at=t2 + timedelta(seconds=5), error_code="TRANSIENT_FAILURE", now=t2)
+        assert quota.summary(workspace_id=ws["id"], now=t2)["used_minutes"] == 0
+
+        # Job 2: worker crashes on final attempt -> claim_next promotes to ATTEMPTS_EXHAUSTED -> MUST release!
+        j2, _ = repo.create(workspace_id=ws["id"], created_by=user["id"], source_type="url", idempotency_key="k2")
+        with engine.begin() as conn:
+            quota.record(conn, workspace_id=ws["id"], job_id=j2["id"], reserved_seconds=7200, now=t2)
+        for step in (1, 2):
+            c = settling.claim_next(lease_until=t2 + timedelta(seconds=step * 10), now=t2 + timedelta(seconds=(step - 1) * 10))
+            assert c is not None
+            if step == 1:
+                settling.finish(job_id=j2["id"], attempt=1, status="retrying", retry_at=t2 + timedelta(seconds=10), error_code="TRANSIENT_FAILURE", now=t2)
+        # Simulate crash on attempt 2: lease expires, next claim_next reaps j2 as ATTEMPTS_EXHAUSTED.
+        assert settling.claim_next(lease_until=t2 + timedelta(seconds=120), now=t2 + timedelta(seconds=60)) is None
+        assert quota.summary(workspace_id=ws["id"], now=t2 + timedelta(seconds=60))["used_minutes"] == 0
     finally:
         engine.dispose()
         with admin.begin() as conn:

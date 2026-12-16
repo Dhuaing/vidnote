@@ -56,14 +56,16 @@ export function TaskDetailPage({
   onJobAction,
 }: TaskDetailPageProps) {
   const cached = jobs.find((j) => j.id === jobId) || null;
-  const [fetched, setFetched] = useState<JobItem | null>(cached);
+  const [fetched, setFetched] = useState<JobItem | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(!cached);
 
-  const job = cached || fetched;
+  const matchedFetched = fetched && fetched.id === jobId ? fetched : null;
+  const job = matchedFetched || cached;
 
   useEffect(() => {
     const controller = new AbortController();
+    setFetched(null);
     setLoading(!cached);
     setError('');
     api
